@@ -1,0 +1,24 @@
+DEVLR Timer
+Copyright (c) 2026 Devlr <info@devlr.app>
+
+This repository is under two licences:
+
+1. Design files (3MF, STL), images and documentation: Creative Commons
+   Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0).
+   https://creativecommons.org/licenses/by-nc-sa/4.0/
+   Full legal text: https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
+
+   You may build, use, share and modify them for non-commercial purposes,
+   provided that you credit Devlr (https://devlr.app), link to this licence and
+   share any changes under the same licence.
+
+2. Firmware source (the firmware/ folder): PolyForm Noncommercial 1.0.0,
+   see firmware/LICENSE.md.
+
+Commercial use of anything in this repository, including selling timers, kits
+or parts made from these files, is not permitted without written permission
+from Devlr.
+
+THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND. The timer switches
+mains-powered equipment through a third-party smart plug; follow the plug
+maker's instructions and load limits.
