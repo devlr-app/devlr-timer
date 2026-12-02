@@ -66,6 +66,8 @@ If the board isn't found: hold the SuperMini's **BOOT** button while plugging it
 
 On first boot the timer makes its own Wi-Fi network (`devlr-timer-XXXX`, random password). To pair the Shelly, choose `PAir` in the settings (`SEtt.`); see the [user manual](manual-en.pdf).
 
+The Shelly must be **new or factory-reset**: the timer only finds a Shelly that shows its own `shelly…` Wi-Fi network. A Shelly you have already set up in the Shelly app won't be found. To reset it: unplug it and plug it back in; **within the first minute**, hold its button for **10 s**. It restarts as new and its blue light blinks. Then choose `PAir` again.
+
 ## 4. Assemble
 
 1. **TM1638** on its 4 pillars with M2 self-tapping screws (the case fits both versions of the board).
