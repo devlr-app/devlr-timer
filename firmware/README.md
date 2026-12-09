@@ -23,4 +23,4 @@ Going back to the official firmware later keeps your settings and the Shelly pai
 - Shelly: Gen2/3 (Plug M Gen3 is the tested one) or Gen1. Pair it with `PAir` in the settings (`SEtt.`).
 
 ## Serial
-115200 baud. The log shows the network, the Shelly and every exposure. `VERSION` answers with the firmware version.
+115200 baud. The log shows the network, the Shelly and every exposure. `VERSION` answers with the firmware version (`FW:<n>`) and the hardware revision it is built for (`HW:<n>`, see [`docs/hardware-revisions.md`](../docs/hardware-revisions.md)).

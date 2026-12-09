@@ -23,7 +23,7 @@ void radioSet(bool) {                // Wi-Fi only
   Serial.println("Radio: WiFi (Shelly)");
 }
 
-// Serial: only VERSION in this build
+// Serial: only VERSION in this build (FW:<n>, then HW:<n>)
 void serialTask() {
   static char line[32];
   static uint8_t len = 0;
@@ -32,7 +32,7 @@ void serialTask() {
     if (c == '\r' || c == '\n') {
       if (!len) continue;
       line[len] = 0; len = 0;
-      if (strcmp(line, "VERSION") == 0) { Serial.print("> FW:"); Serial.println(FW_VERSION); }
+      if (strcmp(line, "VERSION") == 0) { Serial.print("> FW:"); Serial.println(FW_VERSION); Serial.print("> HW:"); Serial.println(HW_VERSION); }
       else Serial.println("> ERR:UNKNOWN");
     } else if (len < sizeof(line) - 1) line[len++] = c;
   }

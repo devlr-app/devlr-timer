@@ -50,7 +50,12 @@
 #include "secrets.h"          // optional, not in git: a fixed network for development (see secrets.example.h)
 #endif
 
-#define FW_VERSION 2
+#define FW_VERSION 3
+// The hardware revision this build is made for (docs/RELEASE.md, "Hardware revisions"). It counts only changes
+// that matter to the firmware or the user (the key row so far): 1 = CNT / F-S keys, 2 = Rotator keys without
+// FOCUS, 3 = FOCUS on S2. A constant: the firmware can't tell the boxes apart. Sent as "hw" in the status JSON
+// and as HW:<n> after FW:<n> in the answer to VERSION.
+#define HW_VERSION 3
 
 // =================================================================================================
 // 1. CONFIG
@@ -2187,7 +2192,7 @@ void setup() {
   safeLoad();
   radioSet(inMode(MODE_FILM));       // one radio per mode
 
-  Serial.print("Devlr Timer fw "); Serial.println(FW_VERSION);
+  Serial.print("Devlr Timer fw "); Serial.print(FW_VERSION); Serial.print(" hw "); Serial.println(HW_VERSION);
   if (cfg.ra4) soundPlay(SND_RA4_ON);   // RA-4 kept: says so, stays dark
   else { soundPlay(SND_BOOT); flash(inMode(MODE_FSTOP) ? "dEuLr" : LIST_NAMES[cfg.mode], 900); }
   Serial.println("Serial: the app's recipe commands (RECIPE_BEGIN ... RECIPE_END, LIST, DEL, LOG), DEMO, STATUS, PLAY:<n>");
