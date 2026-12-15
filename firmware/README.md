@@ -4,7 +4,7 @@ Required Notice: Copyright (c) 2026 Devlr (https://devlr.app)
 
 Licence: [PolyForm Noncommercial 1.0.0](LICENSE.md).
 
-This is the timer firmware without film mode: f-stops, seconds, test strips, burn / dodge, focus, RA-4 mode, the metronome and the Shelly plugs (enlarger, safelight, room light). **Film mode** (Devlr film-development recipes over Bluetooth) is part of the official firmware only. To get it, flash the official firmware from [devlr.app/timer](https://devlr.app/timer).
+This is the timer firmware without film mode: f-stops, seconds, test strips, burn / dodge, focus, RA-4 mode, the metronome and the Shelly plugs (up to three enlargers or UV units, safelight, room light). **Film mode** (Devlr film-development recipes over Bluetooth) is part of the official firmware only. To get it, flash the official firmware from [devlr.app/timer](https://devlr.app/timer).
 
 Use this source if you want to change pins, use other modules or try your own changes. Wiring: [`../docs/build-guide.md`](../docs/build-guide.md). How to use the timer: [`../docs/manual-en.pdf`](../docs/manual-en.pdf).
 

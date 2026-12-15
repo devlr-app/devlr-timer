@@ -73,7 +73,9 @@ const bool LIGHT_PLATE = false;
 #define ENC_A       3          // HW-040 CLK
 #define ENC_B       4          // HW-040 DT
 #define ENC_SW      5          // HW-040 SW
-#define PEDAL_PIN   1          // jack tip (sleeve to GND)
+#define PEDAL_PIN   1          // jack tip (sleeve to GND): pedal 1
+#define PEDAL2_PIN  0          // jack ring: pedal 2 (11 Dec), through a stereo Y cable or a dual footswitch.
+                               // A mono plug grounds the ring: read at boot as "pressed at rest" = no pedal 2
 
 // KS0019 transistor (marking on Q1): J3Y = NPN, beeps on HIGH -> false; 2TY = PNP, inverted -> true
 const bool BUZZER_ACTIVE_LOW = true;   // 2 Dec: a low hum now and then with false = the coil powered at rest (PNP module); test: hum gone, beeps unchanged
@@ -82,9 +84,10 @@ const uint8_t LIGHT_LEDC_CH = 0;
 const uint32_t LIGHT_PWM_HZ = 5000;
 const uint8_t LIGHT_DUTY[] = { 0, 2, 5, 12, 30, 80 };      // light plate levels 0 (off) .. 5, of 255
 const bool ENC_REVERSE = false;            // knob turns the wrong way? flip this
-// HW-040 / EC11: a click (detent) every half quadrature cycle, at rest A=B=1 and at A=B=0 (19 Nov: with
-// one step per full cycle only every 2nd click did anything). An encoder with one click per full cycle: false.
-const bool ENC_HALF_CYCLE = true;
+// KY-040 (hardware 3): one click (detent) per full quadrature cycle, at rest A=B=1 (11 Dec: with half-cycle
+// counting every click moved 2 steps). Legacy: the old HW-040 clicks every half cycle (rest at A=B=1 and at
+// A=B=0); for that one set true (19 Nov: with false only every 2nd click did anything).
+const bool ENC_HALF_CYCLE = false;
 
 // ---- TM1638 keys (S1..S8 = bit 0..7), fw 2 = the Rotator lid's layout without arrows --------------
 //   S1 RESET (up one level) | S2 — | S3 MODE ≡ · S4 M · S5 A | S6 — | START over S7/S8 (presses S7; S8 also taken)
@@ -121,7 +124,10 @@ const unsigned long SETUP_TIMEOUT_MS = 20000;
 const unsigned long SAVE_DELAY_MS = 3000;  // the time is saved 3 s after the last change
 const unsigned long CYCLES_SAVE_IDLE_MS = 60000;  // the lamp cycle count is saved after 1 min with the timer untouched
 const unsigned long POLL_AFTER_INPUT_MS = 3000;  // no hello to a Shelly until the knob / keys have been still this long
-const uint16_t HTTP_START_TIMEOUT_MS = 350;   // spec: no confirmation within ~300 ms = not started
+const uint16_t HTTP_START_TIMEOUT_MS = 1000;  // no confirmation within this = not started. Was 350 (spec ~300 ms); 15 Dec
+                                              // random "no LinK" on START with the Shelly there: it sometimes
+                                              // answers later. No second try: a repeated "on for X s" would restart its
+                                              // timer and lengthen the exposure. The Shelly times the exposure anyway.
 const uint16_t HTTP_TIMEOUT_MS = 400;
 // 26 Nov: a tungsten lamp loses ~tens of ms getting up to light on every start, so 10 exposures of 1 s
 // are not one of 10 s — cumulative strips (each piece a start) and dodges in pieces come out light. LAG (setup)
@@ -137,7 +143,11 @@ const IPAddress AP_IP(192, 168, 4, 1);
 const IPAddress AP_MASK(255, 255, 255, 0);
 const uint8_t AP_CHANNEL = 6;
 const IPAddress SHELLY_FACTORY_IP(192, 168, 33, 1);   // a Shelly's own (factory) network
-const uint8_t SLOT_ENL = 0, SLOT_SAFE = 1, SLOT_ROOM = 2;   // Shelly slots: enlarger .2, safelight .3, room light .4 (26 Nov)
+// Shelly slots: the enlargers (15 Dec: up to three, chosen in the MODE view), the safelight, the room light.
+// Addresses: slotNewIp().
+const uint8_t ENL_COUNT = 3, SLOT_SAFE = 3, SLOT_ROOM = 4, SLOT_COUNT = 5;
+const char* const SLOT_CODES[SLOT_COUNT] = { "EnL1", "EnL2", "EnL3", "SAFE", "rooM" };
+const uint8_t AP_MAX_STATIONS = 6;         // all five Shellys + 1 to spare (was 4; the C3 takes up to 10)
 
 
 // =================================================================================================
@@ -147,6 +157,10 @@ const uint8_t SLOT_ENL = 0, SLOT_SAFE = 1, SLOT_ROOM = 2;   // Shelly slots: enl
 enum Mode : uint8_t { MODE_FSTOP = 0, MODE_SEC = 1, MODE_FILM = 2, MODE_COUNT };
 // the mode list (Rotator: the recipe screen); the first items are the modes, in the same order
 enum ListItem : uint8_t { LIST_FSTOP = 0, LIST_SEC, LIST_FILM, LIST_SETUP, LIST_COUNT };
+
+const uint8_t BRIGHT_DEFAULT = 0;    // TM1638 0..7; 15 Dec: 0, the dimmest, from the start (was 1)
+
+const bool CLICKS_DEFAULT = true;     // knob clicks; 15 Dec: on from the start (was off)
 
 struct Settings {
   uint8_t mode = MODE_FSTOP; // last mode used: power-on goes straight into it
@@ -161,37 +175,51 @@ struct Settings {
   uint8_t secStrips = 5;
   bool stripSingle = false;  // 25 Nov (as the Filmomat): false = InC (each strip adds to the last), true = SinG (each strip its whole time)
   // setup
-  uint8_t bright = 1;        // TM1638 0..7 (0-1 is enough with the safelight)
+  uint8_t bright = BRIGHT_DEFAULT;   // 0-1 is enough with the safelight
   bool leds = true;          // 27 Nov: false = the 8 LEDs above the display always off (they can be too bright)
   bool rollLog = true;       // 27 Nov: film mode keeps a log of completed rolls for devlr.app (false = none)
   uint8_t light = 2;         // light plate 0..5
   bool metro = true;         // metronome during exposures
-  bool clicks = false;       // knob clicks (always on in RA-4 mode)
+  bool clicks = CLICKS_DEFAULT;       // knob clicks (always on in RA-4 mode)
   uint8_t pauseS = 3;        // auto test strip: seconds between strips
   bool ra4Peek = false;      // RA-4: knob tap shows the time for 1 s at minimum brightness
   uint8_t focMin = 5;        // focus switches itself off after this many minutes
   uint16_t lagMs = 0;        // 26 Nov: lamp lag, added to every exposure (see LAG below)
   bool safeFoc = true;       // safelight off while focusing
   bool safeExp = false;      // safelight off during every exposure
+  uint8_t ped1 = 0;          // 11 Dec: what each pedal does (PedalAct). Pedal 1 = START as before,
+  uint8_t ped2 = 2;          //   pedal 2 = room light
   bool ra4 = false;          // RA-4 mode (total darkness) — kept, so it never comes back on lit
   bool mute = false;
 } cfg;
 
-// Shelly slots: [0] enlarger (.2), [1] safelight (.3, optional), [2] room light (.4, optional, 26 Nov)
+// One Shelly (slots: SLOT_CODES)
 struct ShellySlot {
-  IPAddress ip;
+  IPAddress ip;              // 0 = never had one; kept when a Shelly is forgotten, so the next gets another address
   uint8_t gen = 0;           // 0 = unknown, 1 = Gen1 (/relay), 2 = Gen2/3 (RPC)
   bool paired = false;       // has answered at some point
   bool ok = false;           // answering now
   uint8_t mac[6] = { 0 };    // 26 Nov: from /shelly, to see it on our network without asking it anything
   bool macKnown = false;
+  // 15 Dec (a Shelly that isn't ours must never be taken for the enlarger): WHO was paired here, kept in NVS.
+  // The address alone proves nothing (a replaced plug still plugged in has the same one).
+  uint8_t id[6] = { 0 };     // its "mac" in /shelly
+  bool idKnown = false;
+  bool helloed = false;      // said hello (slotHello) since it was linked
+  bool tidied = false;       // its eco mode, Bluetooth... checked since power-on
+  bool idOk = false;         // it answered with that mac since it was last lost: only then is it switched
 };
-ShellySlot sh[3];
-// fw 1 names for the enlarger, used by section 6
-#define shellyIp     sh[SLOT_ENL].ip
-#define shellyGen    sh[SLOT_ENL].gen
-#define shellyPaired sh[SLOT_ENL].paired
-#define linkOk       sh[SLOT_ENL].ok
+ShellySlot sh[SLOT_COUNT];
+// The enlarger in use: 0-2 = EnL 1-3. Chosen in the MODE view and kept ("enl"): power-on starts on the last one used
+// (15 Dec), or the first one paired if that one is gone, and says which. Everything that switches a lamp goes through these names, so it only ever reaches this one.
+// Only enlSelect() changes it, with the timer at rest.
+uint8_t enl = 0;
+#define shellyIp     sh[enl].ip
+#define shellyGen    sh[enl].gen
+#define shellyPaired sh[enl].paired
+#define linkOk       sh[enl].ok
+uint8_t enlPaired() { uint8_t n = 0; for (uint8_t i = 0; i < ENL_COUNT; i++) n += sh[i].paired; return n; }
+uint8_t enlFirst() { for (uint8_t i = 0; i < ENL_COUNT; i++) if (sh[i].paired) return i; return 0; }
 bool safeOn = false;         // what the safelight was last told
 // 26 Nov: M held 1 s switches the safelight off / on by hand (bulb engraved under M). Not kept: back on
 // at power-up. The automatic rules (SF F, SF E, RA-4, film) still apply on top.
@@ -210,8 +238,11 @@ Preferences prefs;
 // Counted in RAM and saved only when the timer has been idle and untouched for CYCLES_SAVE_IDLE_MS (27 Nov:
 // not one NVS write per cycle, 1 min idle, never in the way of the timer; losing a few cycles on a power cut
 // doesn't matter). Saved before a restart too.
-uint32_t lampCycles = 0;
-uint32_t lampCyclesSaved = 0;        // what NVS holds
+// 15 Dec: one count per enlarger (each Shelly has its own relay); CYC shows the one in use.
+uint32_t cycN[ENL_COUNT] = { 0 };
+uint32_t cycSaved[ENL_COUNT] = { 0 };   // what NVS holds
+#define lampCycles      cycN[enl]
+#define lampCyclesSaved cycSaved[enl]
 unsigned long lampCycleAt = 0;       // millis() of the last cycle
 
 enum UiState : uint8_t { UI_IDLE, UI_VIEW, UI_LIST, UI_SETUP, UI_EXPOSING, UI_STRIP_WAIT, UI_FOCUS, UI_FILM };
@@ -241,15 +272,28 @@ unsigned long stripWaitStart = 0;
 unsigned long expStart = 0;  // millis() when the Shelly confirmed
 long expMs = 0;
 long beatAt = -1;            // next metronome beat (ms since expStart), -1 = none
+// HOLD (12 Dec; a pedal action, replaces the physical HOLD switch): an exposure held by the pedal stays
+// UI_EXPOSING with the lamp off, so everything that treats it as running (busy(), RESET / START / knob = stop,
+// safelight kept off) still does. Not in strips (refused). Cancelled after HOLD_MAX_MS.
+bool held = false;
+long heldLeftMs = 0;         // light still owed to the sheet, LAG not included
+unsigned long heldAt = 0;
+const unsigned long HOLD_MAX_MS = 5UL * 60000UL;
 BeatKind beatKind = BEAT_TICK;
 unsigned long endOffAt = 0;  // pending safety "off" (0 = none)
 unsigned long focusStart = 0;
 
 // views, list, setup
 uint8_t viewI = 0;           // 1 = step (F/S or seconds), 2 = number of strips, 3 = base time (f-stops), 4 = strip kind
+// 15 Dec: the MODE view works as setup: the knob moves between its items, a tap / START goes into one (its value
+// blinks), turn, tap / START to keep it; RESET while changing puts it back. MODE (or RESET outside an item) closes.
+bool viewEdit = false;
 uint8_t listI = 0;
 uint8_t setupItem = 0;
-uint8_t pairSlot = SLOT_ENL; // setup "PAir": which Shelly
+uint8_t pairSlot = 0;        // setup "PAir": which Shelly (SLOT_...)
+uint8_t forgetSel = 0;       // setup "CLr": 0 = no, else slot + 1
+bool pairBusy = false;       // looking for a Shelly: "PAirEnL2" blinks
+uint8_t viewEnl = 0;         // MODE view, "EnL": the one shown, used only once confirmed
 // 26 Nov: setup is a list like the mode list — the knob moves through the items (name + value), a knob
 // tap / START goes into one (the value blinks), the knob changes it, tap / START confirms, RESET puts it back
 bool setupEdit = false;
@@ -270,9 +314,13 @@ void flash(const char* txt, unsigned long ms) {
   panelDirty = true;
 }
 
-void settingsSave() {
-  prefs.begin("timer", false);
-  prefs.putUChar("mode", cfg.mode);
+// What each enlarger keeps for itself (15 Dec): its mode (f-stops / seconds), times, steps, strips and lamp lag.
+// EnL 1 in "timer" with everything else, as before; the others in their own namespace, with the same keys.
+const char* enlNs(uint8_t n) { return n == 0 ? "timer" : n == 1 ? "enl2" : "enl3"; }
+
+void enlSettingsSave() {
+  prefs.begin(enlNs(enl), false);
+  if (cfg.mode != MODE_FILM) prefs.putUChar("mode", cfg.mode);
   prefs.putShort("idx", cfg.idx);
   prefs.putULong("base", cfg.baseT);
   prefs.putUChar("fs", cfg.fsDen);
@@ -281,6 +329,37 @@ void settingsSave() {
   prefs.putUChar("secSt", cfg.secStepI);
   prefs.putUChar("secN", cfg.secStrips);
   prefs.putBool("strS", cfg.stripSingle);
+  prefs.putUShort("lag", cfg.lagMs);
+  prefs.end();
+}
+
+void enlSettingsLoad() {
+  prefs.begin(enlNs(enl), true);     // not there yet (a new enlarger): the defaults
+  cfg.mode = prefs.getUChar("mode", MODE_FSTOP);
+  cfg.baseT = constrain(prefs.getULong("base", BASE_DEFAULT), BASE_MIN, BASE_MAX);
+  cfg.idx = clampIdx(prefs.getShort("idx", 0), cfg.baseT);
+  cfg.fsDen = prefs.getUChar("fs", 3);
+  cfg.strips = prefs.getUChar("strips", 7);
+  cfg.secT = prefs.getULong("secT", 100);
+  cfg.secStepI = prefs.getUChar("secSt", 1);
+  cfg.secStrips = prefs.getUChar("secN", 5);
+  cfg.stripSingle = prefs.getBool("strS", false);
+  cfg.lagMs = min<uint16_t>(prefs.getUShort("lag", 0), LAG_MAX_MS);
+  prefs.end();
+  bool okDen = false;
+  for (uint8_t i = 0; i < FS_COUNT; i++) okDen |= FS_DENS[i] == cfg.fsDen;
+  if (!okDen) cfg.fsDen = 3;
+  if (cfg.mode != MODE_SEC) cfg.mode = MODE_FSTOP;   // film mode is the timer's, not an enlarger's (key "film")
+  cfg.strips = constrain(cfg.strips, STRIPS_MIN, STRIPS_MAX);
+  cfg.secStrips = constrain(cfg.secStrips, STRIPS_MIN, STRIPS_MAX);
+  cfg.secT = constrain(cfg.secT, SEC_MIN, SEC_MAX);
+  if (cfg.secStepI >= SEC_STEP_COUNT) cfg.secStepI = 1;
+}
+
+void settingsSave() {
+  enlSettingsSave();
+  prefs.begin("timer", false);
+  prefs.putBool("film", cfg.mode == MODE_FILM);
   prefs.putUChar("bright", cfg.bright);
   prefs.putBool("leds", cfg.leds);
   prefs.putBool("rlog", cfg.rollLog);
@@ -290,9 +369,10 @@ void settingsSave() {
   prefs.putUChar("pause", cfg.pauseS);
   prefs.putBool("peek", cfg.ra4Peek);
   prefs.putUChar("foc", cfg.focMin);
-  prefs.putUShort("lag", cfg.lagMs);
   prefs.putBool("sfoc", cfg.safeFoc);
   prefs.putBool("sexp", cfg.safeExp);
+  prefs.putUChar("ped1", cfg.ped1);
+  prefs.putUChar("ped2", cfg.ped2);
   prefs.putBool("ra4", cfg.ra4);
   prefs.putBool("mute", cfg.mute);
   prefs.end();
@@ -303,49 +383,40 @@ void lampCycleCount() {             // one more switching of the enlarger Shelly
   lampCycleAt = millis();
 }
 
-void lampCyclesSave() {             // only if there is something new
-  if (lampCycles == lampCyclesSaved) return;
-  prefs.begin("cycles", false);
-  if (prefs.putULong("n", lampCycles)) lampCyclesSaved = lampCycles;   // a failed write is tried again later
-  prefs.end();
+const char* cycKey(uint8_t n) { return n == 0 ? "n" : n == 1 ? "n2" : "n3"; }
+
+void lampCyclesSave() {             // only what is new
+  for (uint8_t i = 0; i < ENL_COUNT; i++) {
+    if (cycN[i] == cycSaved[i]) continue;
+    prefs.begin("cycles", false);
+    if (prefs.putULong(cycKey(i), cycN[i])) cycSaved[i] = cycN[i];   // a failed write is tried again later
+    prefs.end();
+  }
 }
 
-void settingsLoad() {
-  prefs.begin("cycles", true); lampCycles = prefs.getULong("n", 0); prefs.end();
-  lampCyclesSaved = lampCycles;
+void settingsLoad() {                // after slotsLoad(), which says which enlarger is in use
+  prefs.begin("cycles", true);
+  for (uint8_t i = 0; i < ENL_COUNT; i++) cycSaved[i] = cycN[i] = prefs.getULong(cycKey(i), 0);
+  prefs.end();
+  enlSettingsLoad();
   prefs.begin("timer", true);
-  cfg.mode = prefs.getUChar("mode", MODE_FSTOP);
-  cfg.baseT = constrain(prefs.getULong("base", BASE_DEFAULT), BASE_MIN, BASE_MAX);
-  cfg.idx = clampIdx(prefs.getShort("idx", 0), cfg.baseT);
-  cfg.fsDen = prefs.getUChar("fs", 3);
-  cfg.strips = prefs.getUChar("strips", 7);
-  cfg.secT = prefs.getULong("secT", 100);
-  cfg.secStepI = prefs.getUChar("secSt", 1);
-  cfg.secStrips = prefs.getUChar("secN", 5);
-  cfg.stripSingle = prefs.getBool("strS", false);
-  cfg.bright = prefs.getUChar("bright", 1) & 7;
+  if (prefs.getBool("film", false)) cfg.mode = MODE_FILM;
+  cfg.bright = prefs.getUChar("bright", BRIGHT_DEFAULT) & 7;
   cfg.leds = prefs.getBool("leds", true);
   cfg.rollLog = prefs.getBool("rlog", true);
   cfg.light = min<uint8_t>(prefs.getUChar("light", 2), 5);
   cfg.metro = prefs.getBool("metro", true);
-  cfg.clicks = prefs.getBool("clicks", false);
+  cfg.clicks = prefs.getBool("clicks", CLICKS_DEFAULT);
   cfg.pauseS = constrain(prefs.getUChar("pause", 3), 1, 9);
   cfg.ra4Peek = prefs.getBool("peek", false);
   cfg.focMin = constrain(prefs.getUChar("foc", 5), 1, 10);
-  cfg.lagMs = min<uint16_t>(prefs.getUShort("lag", 0), LAG_MAX_MS);
   cfg.safeFoc = prefs.getBool("sfoc", true);
   cfg.safeExp = prefs.getBool("sexp", false);
+  cfg.ped1 = prefs.getUChar("ped1", 0);
+  cfg.ped2 = prefs.getUChar("ped2", 2);
   cfg.ra4 = prefs.getBool("ra4", false);
   cfg.mute = prefs.getBool("mute", false);
   prefs.end();
-  bool okDen = false;
-  for (uint8_t i = 0; i < FS_COUNT; i++) okDen |= FS_DENS[i] == cfg.fsDen;
-  if (!okDen) cfg.fsDen = 3;
-  if (cfg.mode >= MODE_COUNT) cfg.mode = MODE_FSTOP;
-  cfg.strips = constrain(cfg.strips, STRIPS_MIN, STRIPS_MAX);
-  cfg.secStrips = constrain(cfg.secStrips, STRIPS_MIN, STRIPS_MAX);
-  cfg.secT = constrain(cfg.secT, SEC_MIN, SEC_MAX);
-  if (cfg.secStepI >= SEC_STEP_COUNT) cfg.secStepI = 1;
 }
 
 // =================================================================================================
@@ -391,12 +462,13 @@ enum SoundId : uint8_t {
 };
 
 const Note N_BOOT[]   = { {1047, 90}, {1319, 90}, {1568, 90}, {2093, 200} };
-const Note N_START[]  = { {1760, 70}, {0, 40}, {2349, 110} };
+// 15 Dec: exposure start / end an octave lower (they come at every print)
+const Note N_START[]  = { {880, 70}, {0, 40}, {1175, 110} };
 const Note N_STOP[]   = { {2349, 70}, {0, 40}, {1760, 110} };
 const Note N_TICK[]   = { {2000, 12} };
 const Note N_TICK5[]  = { {2637, 20} };
 const Note N_PIP[]    = { {1568, 50} };
-const Note N_END[]    = { {3136, 120}, {0, 50}, {2093, 220} };
+const Note N_END[]    = { {1568, 120}, {0, 50}, {1047, 220} };
 const Note N_CRI[]    = { {2093, 45}, {2637, 45}, {3136, 45}, {2093, 45}, {2637, 45}, {3136, 45} };
 const Note N_BELLS[]  = { {2093, 160}, {0, 90}, {2637, 160}, {0, 90}, {3136, 300} };
 const Note N_CLICK[]  = { {2700, 8} };
@@ -405,8 +477,9 @@ const Note N_EDIT_IN[] = { {1760, 40} };
 const Note N_EDIT_OK[] = { {1760, 50}, {2349, 70} };
 const Note N_RA4_ON[]  = { {1568, 60}, {1047, 100} };
 const Note N_RA4_OFF[] = { {1047, 60}, {1568, 100} };
-const Note N_LINK_ON[] = { {1760, 50}, {2349, 70} };
-const Note N_LINK_OFF[] = { {1397, 80}, {1047, 140} };
+// 15 Dec: the Shelly link up / down an octave lower, softer than the other beeps (they come unasked)
+const Note N_LINK_ON[] = { {880, 50}, {1175, 70} };
+const Note N_LINK_OFF[] = { {698, 80}, {523, 140} };
 const Note N_ERROR[]  = { {880, 140}, {0, 60}, {880, 140} };
 const Note N_READ[]   = { {1568, 60}, {0, 150} };
 const Note N_UNMUTE[] = { {1568, 50}, {2093, 80} };
@@ -661,10 +734,21 @@ bool knobRaw = false;
 bool knobTurned = false;            // turned while held: no tap
 bool knobUsed = false;              // the press already did something (stop, focus off)
 
-// ---- pedal ----------------------------------------------------------------------------------------
-bool pedalRest = HIGH;              // level at rest, read at boot (NO or NC pedal, or none)
-bool pedalDown = false, pedalRaw = false;
-unsigned long pedalChangeAt = 0;
+// ---- pedals ---------------------------------------------------------------------------------------
+// 11 Dec: two pedals (tip and ring of the stereo jack), each does what setup says (PEd1 / PEd2)
+// 12 Dec: HoLd added at the end (the values are stored in NVS, so the old ones keep their numbers)
+enum PedalAct : uint8_t { PED_START, PED_FOCUS, PED_ROOM, PED_SAFE, PED_RESET, PED_OFF, PED_HOLD, PED_COUNT };
+const char* const PED_NAMES[PED_COUNT] = { "StAr", " FOC", "rooM", "SAFE", " rSt", " oFF", "HoLd" };
+struct Pedal {
+  uint8_t pin;
+  bool rest;                        // level at rest, read at boot (NO or NC pedal, or none)
+  bool down, raw;
+  unsigned long changeAt, actedAt;
+};
+Pedal pedals[2] = { { PEDAL_PIN, HIGH, false, false, 0, 0 }, { PEDAL2_PIN, HIGH, false, false, 0, 0 } };
+// a pedal "pressed" this long without letting go (a plug pushed in with the timer on, a mono plug): its level now
+// is the rest level, and that press did nothing more than its first action
+const unsigned long PEDAL_RELEARN_MS = 5000;
 
 // ---- panel keys -----------------------------------------------------------------------------------
 uint8_t keysStable = 0, keysRaw = 0;
@@ -691,11 +775,14 @@ HTTPClient http;
 WiFiClient httpClient;
 
 // GET http://ip/path; true on HTTP 200 (body in *body if given)
+int httpLastCode = 0;                 // 15 Dec: the last GET's result (< 0: HTTPClient error, e.g. -1 = no connection)
 bool httpGet(IPAddress ip, const char* path, uint16_t timeoutMs, String* body = nullptr) {
   http.setConnectTimeout(timeoutMs);
   http.setTimeout(timeoutMs);
+  httpLastCode = 0;
   if (!http.begin(httpClient, ip.toString(), 80, path)) return false;
   int code = http.GET();
+  httpLastCode = code;
   bool ok = code == 200;
   if (ok && body) *body = http.getString();
   http.end();
@@ -705,9 +792,11 @@ bool httpGet(IPAddress ip, const char* path, uint16_t timeoutMs, String* body = 
 bool httpPost(IPAddress ip, const char* path, const String& json, uint16_t timeoutMs, String* body = nullptr) {
   http.setConnectTimeout(timeoutMs);
   http.setTimeout(timeoutMs);
+  httpLastCode = 0;
   if (!http.begin(httpClient, ip.toString(), 80, path)) return false;
   http.addHeader("Content-Type", "application/json");
   int code = http.POST(json);
+  httpLastCode = code;
   bool ok = code == 200;
   if (ok && body) *body = http.getString();
   http.end();
@@ -742,12 +831,30 @@ uint8_t shellyDetect(IPAddress ip, uint16_t timeoutMs, uint8_t* mac = nullptr, b
 bool shellyOn(uint32_t ms) {        // the Shelly times it: on for `ms` (to the millisecond since LAG, 26 Nov)
   char path[80];
   String b;
+  unsigned long t0 = millis();
+  bool ok;
   if (shellyGen == 1) {
     snprintf(path, sizeof(path), "/relay/0?turn=on&timer=%lu.%03lu", (unsigned long)(ms / 1000), (unsigned long)(ms % 1000));
-    return httpGet(shellyIp, path, HTTP_START_TIMEOUT_MS, &b) && b.indexOf("\"ison\":true") >= 0;
+    ok = httpGet(shellyIp, path, HTTP_START_TIMEOUT_MS, &b) && b.indexOf("\"ison\":true") >= 0;
+  } else {
+    snprintf(path, sizeof(path), "/rpc/Switch.Set?id=0&on=true&toggle_after=%lu.%03lu", (unsigned long)(ms / 1000), (unsigned long)(ms % 1000));
+    ok = httpGet(shellyIp, path, HTTP_START_TIMEOUT_MS, &b) && b.indexOf("was_on") >= 0;
   }
-  snprintf(path, sizeof(path), "/rpc/Switch.Set?id=0&on=true&toggle_after=%lu.%03lu", (unsigned long)(ms / 1000), (unsigned long)(ms % 1000));
-  return httpGet(shellyIp, path, HTTP_START_TIMEOUT_MS, &b) && b.indexOf("was_on") >= 0;
+  // 15 Dec: no connection at all (-1: the request never left, so the Shelly can't have switched on) -> one more
+  // try in the time left. A late answer (-11, read timeout) is NOT retried: the order may have gone through.
+  int first = httpLastCode;
+  unsigned long spent = millis() - t0;
+  if (!ok && first == HTTPC_ERROR_CONNECTION_REFUSED && spent < HTTP_START_TIMEOUT_MS - 150) {
+    uint16_t left = HTTP_START_TIMEOUT_MS - spent;
+    ok = httpGet(shellyIp, path, left, &b) && b.indexOf(shellyGen == 1 ? "\"ison\":true" : "was_on") >= 0;
+    Serial.printf("Shelly on: no connection (%d), tried again: %s\n", first, ok ? "ok" : "no");
+  }
+  // 15 Dec: how long the Shelly takes to confirm, every time (to see real numbers when "no LinK" happens)
+  Serial.printf("Shelly on: %s in %lu ms, signal %d dBm%s\n", ok ? "confirmed" : "NO answer", millis() - t0, slotRssi(enl),
+                ok ? "" : (httpLastCode == HTTPC_ERROR_READ_TIMEOUT ? " (sent, no reply in time)" :
+                           httpLastCode == HTTPC_ERROR_CONNECTION_REFUSED ? " (no connection)" : " (other)"));
+  if (!ok) Serial.printf("  HTTP code %d\n", httpLastCode);
+  return ok;
 }
 
 bool shellyOff() {
@@ -755,39 +862,69 @@ bool shellyOff() {
 }
 
 void linkSet(bool ok) {
+  if (!ok) sh[enl].idOk = false;   // whoever answers next says who it is first
   if (ok == linkOk) return;
   linkOk = ok;
-  if (ok && !shellyPaired) {
-    shellyPaired = true;
-    prefs.begin("shelly", false); prefs.putBool("paired", true); prefs.end();
-  }
   soundPlay(ok ? SND_LINK_ON : SND_LINK_OFF);
   Serial.println(ok ? "Shelly linked" : "Shelly lost");
   panelDirty = true;
 }
 
-void shellySaveAddr() {
-  prefs.begin("shelly", false);
-  prefs.putULong("ip", (uint32_t)shellyIp);
-  prefs.putUChar("gen", shellyGen);
+const char* slotNs(uint8_t slot);    // section 6b
+void slotSave(uint8_t slot);
+const char* slotName(uint8_t slot) { return SLOT_CODES[slot]; }   // for the log
+
+void slotIdSave(uint8_t slot, const uint8_t mac[6]) {
+  ShellySlot& s = sh[slot];
+  memcpy(s.id, mac, 6);
+  s.idKnown = true;
+  prefs.begin(slotNs(slot), false);
+  prefs.putBytes("id", s.id, 6);
   prefs.end();
 }
 
-// The Shelly isn't answering at its address: look for it among the stations of our network
+void slotIdLoad(uint8_t slot) {
+  ShellySlot& s = sh[slot];
+  prefs.begin(slotNs(slot), true);
+  s.idKnown = prefs.getBytesLength("id") == 6 && prefs.getBytes("id", s.id, 6) == 6;
+  prefs.end();
+}
+
+// Asks whoever is at the slot's address who it is; its generation only if it is the Shelly paired there, 0 if not.
+// Only PAir says which Shelly that is (slotsLoad: one without its mac kept doesn't count as paired).
+uint8_t slotVerify(uint8_t slot, uint8_t mac[6], uint16_t timeoutMs = HTTP_TIMEOUT_MS) {
+  ShellySlot& s = sh[slot];
+  bool macOk = false;
+  s.idOk = false;
+  if (!s.paired || !s.idKnown) return 0;
+  uint8_t g = shellyDetect(s.ip, timeoutMs, mac, &macOk);
+  if (!g) return 0;
+  if (!macOk) { Serial.printf("Shelly %s: no mac in its answer, refused\n", slotName(slot)); return 0; }
+  if (memcmp(mac, s.id, 6) != 0) { Serial.printf("Shelly %s: ANOTHER Shelly at its address, refused\n", slotName(slot)); return 0; }
+  s.idOk = true;
+  return g;
+}
+
+// The enlarger's Shelly isn't at its address: look for that same one (by its mac) at another address of our
+// network. Any other Shelly is left alone (until 15 Dec the first one that answered was taken).
 bool shellyFind() {
+  ShellySlot& s = sh[enl];
+  if (!s.paired || !s.idKnown) return false;
   wifi_sta_list_t sta;
   wifi_sta_mac_ip_list_t ips;
   if (esp_wifi_ap_get_sta_list(&sta) != ESP_OK || esp_wifi_ap_get_sta_list_with_ip(&sta, &ips) != ESP_OK) return false;
   for (int i = 0; i < ips.num; i++) {
     IPAddress ip(ips.sta[i].ip.addr);
-    if ((uint32_t)ip == 0 || ip == shellyIp || ip == sh[SLOT_SAFE].ip || ip == sh[SLOT_ROOM].ip) continue;
-    uint8_t g = shellyDetect(ip, HTTP_TIMEOUT_MS);
-    if (g) {
-      shellyIp = ip; shellyGen = g;
-      shellySaveAddr();
-      Serial.print("Shelly found at "); Serial.println(ip);
-      return true;
-    }
+    if ((uint32_t)ip == 0 || ip == s.ip || memcmp(ips.sta[i].mac, s.id, 6) != 0) continue;
+    IPAddress before = s.ip;
+    uint8_t mac[6];
+    s.ip = ip;
+    uint8_t g = slotVerify(enl, mac);
+    if (!g) { s.ip = before; continue; }
+    s.gen = g;
+    slotSave(enl);
+    Serial.printf("Shelly %s: found at ", slotName(enl)); Serial.println(ip);
+    return true;
   }
   return false;
 }
@@ -800,8 +937,7 @@ bool shellyFind() {
 //  - from then on "linked" = its MAC is among the stations of our network (asked of the Wi-Fi driver: costs
 //    nothing, no traffic), lost after LINK_GONE_MS away;
 //  - START still checks for itself: refused at once if the Shelly doesn't confirm, and then hello again.
-// Without a MAC (an old Shelly that doesn't give one) "there" = anybody on our network.
-void slotSave(uint8_t slot);         // section 6b
+// If its MAC isn't seen among our stations, "there" = anybody on our network (START still asks who it is).
 void safeApply(bool force = false);
 const unsigned long LINK_TICK_MS = 1000, LINK_GONE_MS = 3000, HELLO_RETRY_MS = 5000;
 
@@ -812,9 +948,74 @@ bool stationHere(const uint8_t mac[6]) {
   return false;
 }
 
+// 15 Dec ("Shelly lost" now and then during use, no "left" line, linked again a moment later): the list of
+// stations sometimes misses a Shelly that is still there. Before calling it lost, ask it (when quiet; never
+// during an exposure): if it answers, it stays linked. The list is printed so a real case can be told apart.
+void staListPrint(const char* why) {
+  wifi_sta_list_t sta;
+  if (esp_wifi_ap_get_sta_list(&sta) != ESP_OK) { Serial.printf("%s: station list unavailable\n", why); return; }
+  Serial.printf("%s: %d station(s)", why, sta.num);
+  for (int i = 0; i < sta.num; i++) Serial.printf(" %02X:%02X:%02X:%02X:%02X:%02X", sta.sta[i].mac[0], sta.sta[i].mac[1],
+                                                  sta.sta[i].mac[2], sta.sta[i].mac[3], sta.sta[i].mac[4], sta.sta[i].mac[5]);
+  Serial.println();
+}
+
+// 15 Dec ("no answer" when his body is between the timer and the Shelly): how strongly the timer hears a
+// Shelly, in dBm (-40 strong ... -80 weak), from the Wi-Fi driver's station list; 0 = not there.
+int8_t slotRssi(uint8_t slot) {
+  wifi_sta_list_t sta;
+  if (esp_wifi_ap_get_sta_list(&sta) != ESP_OK) return 0;
+  for (int i = 0; i < sta.num; i++)
+    if (!sh[slot].macKnown || memcmp(sta.sta[i].mac, sh[slot].mac, 6) == 0) return sta.sta[i].rssi;
+  return 0;
+}
+
 bool slotHere(uint8_t slot) {
   ShellySlot& s = sh[slot];
   return s.macKnown ? stationHere(s.mac) : WiFi.softAPgetStationNum() > 0;
+}
+
+// What a Shelly must have off to work here: at pairing, and checked once per power-on.
+void slotTidy(uint8_t slot) {
+  ShellySlot& s = sh[slot];
+  // 15 Dec: background work on a Gen2+ Shelly delays its answers (START refused with a good signal, -61 dBm):
+  // eco mode lets its Wi-Fi doze; its Bluetooth shares the one radio with Wi-Fi; the cloud keeps trying to reach
+  // the internet our network doesn't have. All three off, once per boot (none is used: the timer talks to it).
+  if (s.gen >= 2 && !s.tidied) {
+    String b;
+    if (httpGet(s.ip, "/rpc/Shelly.GetConfig", 1500, &b)) {
+      s.tidied = true;
+      const char* who = slotName(slot);
+      struct { const char* on; const char* rpc; const char* json; const char* name; } offs[] = {
+        { "\"eco_mode\":true", "/rpc/Sys.SetConfig", "{\"config\":{\"device\":{\"eco_mode\":false}}}", "eco mode" },
+        { "\"ble\":{\"enable\":true", "/rpc/BLE.SetConfig", "{\"config\":{\"enable\":false}}", "Bluetooth" },
+        { "\"cloud\":{\"enable\":true", "/rpc/Cloud.SetConfig", "{\"config\":{\"enable\":false}}", "cloud" } };
+      for (auto& o : offs)
+        if (b.indexOf(o.on) >= 0) {
+          bool done = httpPost(s.ip, o.rpc, o.json, HTTP_TIMEOUT_MS);
+          Serial.printf("Shelly %s: %s %s\n", who, o.name, done ? "switched off" : "still on (refused)");
+        }
+      // Its light (15 Dec; a Plug S / M glows green to red with the load while it is on, right when the paper is
+      // out): off. The part is called plugs_ui, pluguk_ui... by model: whichever has "leds".
+      int u = b.indexOf("_ui\":{\"leds\":{");
+      int m = u < 0 ? -1 : b.indexOf("\"mode\":\"", u);
+      if (m >= 0 && !b.startsWith("off\"", m + 8)) {
+        int q = b.lastIndexOf('"', u);
+        String ui = b.substring(q + 1, u + 3);
+        ui.toUpperCase();
+        bool done = httpPost(s.ip, (String("/rpc/") + ui + ".SetConfig").c_str(), "{\"config\":{\"leds\":{\"mode\":\"off\"}}}", HTTP_START_TIMEOUT_MS);
+        Serial.printf("Shelly %s: its light (%s) %s\n", who, ui.c_str(), done ? "switched off" : "still on (refused)");
+      } else if (u < 0) Serial.printf("Shelly %s: no light setting found\n", who);
+      // Roaming: when the Shelly hears our network weaker than -80 dBm it scans the other channels every 60 s,
+      // deaf to us for a second or two each time ("NO answer" with a good signal on our side). We are its only
+      // network: no roaming (interval 0).
+      int r = b.indexOf("\"roam\":{");
+      if (r >= 0 && b.substring(r, b.indexOf('}', r)).indexOf("\"interval\":0") < 0) {
+        bool done = httpPost(s.ip, "/rpc/WiFi.SetConfig", "{\"config\":{\"roam\":{\"interval\":0}}}", HTTP_TIMEOUT_MS);
+        Serial.printf("Shelly %s: roaming %s\n", who, done ? "switched off" : "still on (refused)");
+      }
+    }
+  }
 }
 
 // Asks the Shelly of `slot` who it is (blocks up to HTTP_TIMEOUT_MS, more if the enlarger has to be looked for)
@@ -822,43 +1023,61 @@ bool slotHello(uint8_t slot) {
   ShellySlot& s = sh[slot];
   if (WiFi.softAPgetStationNum() == 0) return false;
   uint8_t mac[6];
-  bool macOk = false;
-  uint8_t g = shellyDetect(s.ip, HTTP_TIMEOUT_MS, mac, &macOk);
-  if (!g && slot == SLOT_ENL && shellyFind()) g = shellyDetect(s.ip, HTTP_TIMEOUT_MS, mac, &macOk);
-  if (!g) { Serial.printf("Shelly %s: no answer to hello\n", slot == SLOT_ENL ? "enlarger" : "safelight"); return false; }
-  if (g != s.gen) { s.gen = g; if (slot == SLOT_ENL) shellySaveAddr(); else slotSave(SLOT_SAFE); }
-  s.macKnown = macOk && stationHere(mac);           // the MAC it gives must be one of our stations
+  uint8_t g = slotVerify(slot, mac);
+  if (!g && slot == enl && shellyFind()) { g = s.gen; memcpy(mac, s.id, 6); }
+  if (!g) { Serial.printf("Shelly %s: no answer to hello\n", slotName(slot)); return false; }
+  if (g != s.gen) { s.gen = g; slotSave(slot); }
+  s.helloed = true;
+  s.macKnown = (stationHere(mac) || (s.macKnown && memcmp(s.mac, mac, 6) == 0));   // one of our stations (or the one we watch already: the list can miss it)
   if (s.macKnown) memcpy(s.mac, mac, 6);
-  Serial.printf("Shelly %s: hello, gen %u, %s\n", slot == SLOT_ENL ? "enlarger" : "safelight", g,
-                s.macKnown ? "watched by its MAC" : "no MAC: any station counts");
+  Serial.printf("Shelly %s: hello, gen %u, %s\n", slotName(slot), g,
+                s.macKnown ? "watched by its MAC" : "not seen among the stations by its MAC");
+  if (g >= 2) {                      // 15 Dec: how the Shelly hears us; log only (SiG, the signal in setup, taken out the same day)
+    String w;
+    if (httpGet(s.ip, "/rpc/WiFi.GetStatus", HTTP_TIMEOUT_MS, &w)) {
+      int i = w.indexOf("\"rssi\":");
+      if (i >= 0) Serial.printf("Shelly %s hears the timer at %d dBm (the timer hears it at %d)\n",
+                                slotName(slot), w.substring(i + 7).toInt(), slotRssi(slot));
+    }
+  }
+  slotTidy(slot);
   return true;
 }
 
+extern bool roomKnownReset;          // section 6b: ask the room light again
 // Every LINK_TICK_MS: presence from the Wi-Fi driver; hello only when not linked and the timer is quiet
+// Only the enlarger in use is watched (the others are asked who they are when they are chosen).
+unsigned long enlAway = 0, enlHello = 0;
 void linkTask(bool quiet) {
-  static unsigned long lastTick = 0, enlAway = 0, safeAway = 0, enlHello = 0, safeHello = 0;
+  static unsigned long lastTick = 0, safeAway = 0, safeHello = 0;
   unsigned long now = millis();
   if (now - lastTick < LINK_TICK_MS) return;
   lastTick = now;
 
   if (linkOk) {
-    if (slotHere(SLOT_ENL)) enlAway = 0;
-    else if (!enlAway) enlAway = now;
-    else if (now - enlAway >= LINK_GONE_MS) { enlAway = 0; linkSet(false); }
-  } else if (quiet && WiFi.softAPgetStationNum() > 0 && now - enlHello >= HELLO_RETRY_MS) {
+    if (!sh[enl].helloed && quiet) { if (!slotHello(enl)) linkSet(false); enlAway = 0; }   // just chosen / paired
+    else if (slotHere(enl)) enlAway = 0;
+    else if (!enlAway) { enlAway = now; staListPrint("Shelly enlarger not in the list"); }
+    else if (now - enlAway >= LINK_GONE_MS && quiet) {
+      if (slotHello(enl)) { Serial.println("Shelly enlarger: answered, still linked"); enlAway = 0; }
+      else { enlAway = 0; linkSet(false); }
+    }
+  } else if (shellyPaired && quiet && WiFi.softAPgetStationNum() > 0 && now - enlHello >= HELLO_RETRY_MS) {
     enlHello = now;
-    if (slotHello(SLOT_ENL)) linkSet(true);
+    if (slotHello(enl)) linkSet(true);
   }
 
   // room light (26 Nov): ask once what it is, so a light left on blocks START from the start
   static bool roomKnown = false;
+  if (roomKnownReset) { roomKnownReset = false; roomKnown = false; }
   static unsigned long roomAsk = 0;
   ShellySlot& r = sh[SLOT_ROOM];
   if (r.paired && !roomKnown && quiet && WiFi.softAPgetStationNum() > 0 && now - roomAsk >= HELLO_RETRY_MS) {
     roomAsk = now;
-    if (!r.gen) r.gen = shellyDetect(r.ip, HTTP_TIMEOUT_MS);
+    uint8_t mac[6], g = slotVerify(SLOT_ROOM, mac);
+    if (g) r.gen = g;
     String b;
-    if (r.gen && httpGet(r.ip, r.gen == 1 ? "/relay/0" : "/rpc/Switch.GetStatus?id=0", HTTP_TIMEOUT_MS, &b)) {
+    if (g && httpGet(r.ip, r.gen == 1 ? "/relay/0" : "/rpc/Switch.GetStatus?id=0", HTTP_TIMEOUT_MS, &b)) {
       roomKnown = true;
       roomOn = b.indexOf(r.gen == 1 ? "\"ison\":true" : "\"output\":true") >= 0;
       Serial.printf("Shelly room: light %s\n", roomOn ? "on" : "off");
@@ -868,9 +1087,13 @@ void linkTask(bool quiet) {
   ShellySlot& s = sh[SLOT_SAFE];
   if (!s.paired) return;
   if (s.ok) {
-    if (slotHere(SLOT_SAFE)) safeAway = 0;
-    else if (!safeAway) safeAway = now;
-    else if (now - safeAway >= LINK_GONE_MS) { safeAway = 0; s.ok = false; flash("SAFE", 1000); soundPlay(SND_LINK_OFF); }
+    if (!s.helloed && quiet) { s.helloed = true; slotHello(SLOT_SAFE); safeAway = 0; }   // just paired: learn how to watch it
+    else if (slotHere(SLOT_SAFE)) safeAway = 0;
+    else if (!safeAway) { safeAway = now; staListPrint("Shelly safelight not in the list"); }
+    else if (now - safeAway >= LINK_GONE_MS && quiet) {
+      if (slotHello(SLOT_SAFE)) { Serial.println("Shelly safelight: answered, still linked"); safeAway = 0; }
+      else { safeAway = 0; s.ok = false; s.idOk = false; flash("SAFE", 1000); soundPlay(SND_LINK_OFF); }
+    }
   } else if (quiet && WiFi.softAPgetStationNum() > 0 && now - safeHello >= HELLO_RETRY_MS) {
     safeHello = now;
     if (slotHello(SLOT_SAFE)) { s.ok = true; safeApply(true); }   // back: set it as it should be
@@ -878,12 +1101,6 @@ void linkTask(bool quiet) {
 }
 
 void networkLoad() {
-  prefs.begin("shelly", true);
-  shellyIp = IPAddress(prefs.getULong("ip", (uint32_t)IPAddress(192, 168, 4, 2)));
-  shellyGen = prefs.getUChar("gen", 0);
-  shellyPaired = prefs.getBool("paired", false);
-  prefs.end();
-
   prefs.begin("net", false);
   String s = prefs.getString("ssid", ""), p = prefs.getString("pass", "");
   if (s.length() == 0 || p.length() < 8) {
@@ -895,9 +1112,10 @@ void networkLoad() {
     char b[33];
     snprintf(b, sizeof(b), "devlr-timer-%02X%02X", mac[4], mac[5]);
     s = b;
-    const char* abc = "abcdefghijkmnpqrstuvwxyz23456789";   // no l/o/0/1
+    // 14 Dec: digits only, so the password can be read off the display (nEt in setup) and written on the
+    // card in the box; 16 digits ~ 53 bits. Timers made before keep their letters (the Shellys know them).
     p = "";
-    for (uint8_t i = 0; i < 16; i++) p += abc[esp_random() % 32];
+    for (uint8_t i = 0; i < 16; i++) p += char('0' + esp_random() % 10);
 #endif
     prefs.putString("ssid", s);
     prefs.putString("pass", p);
@@ -925,7 +1143,7 @@ void networkBegin() {
   WiFi.onEvent(wifiEvent);
   WiFi.mode(WIFI_AP);
   WiFi.softAPConfig(AP_IP, AP_IP, AP_MASK);
-  WiFi.softAP(apSsid, apPass, AP_CHANNEL, 0, 4);
+  WiFi.softAP(apSsid, apPass, AP_CHANNEL, 0, AP_MAX_STATIONS);
   WiFi.setSleep(false);                                    // latency: no power save on the AP
   // 26 Nov: tried 8.5 dBm (the C3 SuperMini's usual cure for flaky Wi-Fi): the Shelly could no longer find the
   // network at all, so back to the default power
@@ -937,20 +1155,44 @@ void networkBegin() {
   esp_wifi_start();
   Serial.printf("WiFi: PMF off (%s)\n", pmf == ESP_OK ? "ok" : esp_err_to_name(pmf));
   http.setReuse(false);
-  Serial.print("Network "); Serial.println(apSsid);
+  Serial.print("Network "); Serial.print(apSsid); Serial.print("  password "); Serial.println(apPass);
 }
 
-// ---- the safelight Shelly (slot 1, .3; optional, film-mode-spec §1.7) -------------------------------
-const char* slotNs(uint8_t slot) { return slot == SLOT_ENL ? "shelly" : slot == SLOT_SAFE ? "safe" : "room"; }
+// ---- the Shellys kept in NVS, safelight and room light (optional, film-mode-spec §1.7) ---------------
+const char* slotNs(uint8_t slot) {
+  static const char* const NS[SLOT_COUNT] = { "shelly", "shelly2", "shelly3", "safe", "room" };
+  return NS[slot];
+}
 
-void safeLoad() {                    // the optional Shellys: safelight (.3) and room light (.4)
-  for (uint8_t slot = SLOT_SAFE; slot <= SLOT_ROOM; slot++) {
+void slotsLoad() {
+  for (uint8_t slot = 0; slot < SLOT_COUNT; slot++) {
     prefs.begin(slotNs(slot), true);
-    sh[slot].ip = IPAddress(prefs.getULong("ip", (uint32_t)IPAddress(192, 168, 4, slot + 2)));
+    sh[slot].ip = IPAddress((uint32_t)prefs.getULong("ip", 0));
     sh[slot].gen = prefs.getUChar("gen", 0);
     sh[slot].paired = prefs.getBool("paired", false);
     prefs.end();
+    slotIdLoad(slot);
+    if (!sh[slot].idKnown) sh[slot].paired = false;   // no telling it from another one: pair it again
   }
+  prefs.begin("timer", true);
+  enl = prefs.getUChar("enl", 0);
+  prefs.end();
+  if (enl >= ENL_COUNT || !sh[enl].paired) enl = enlFirst();
+}
+
+// The address for a newly paired Shelly: .2 - .6 by slot the first time, then ten more for each replacement (.12,
+// .22 ... .92, .2 again), never one another slot has or had. So an old plug still plugged in, replaced or forgotten,
+// doesn't share an address with the new one and can't get its orders.
+IPAddress slotNewIp(uint8_t slot) {
+  uint32_t had = (uint32_t)sh[slot].ip;
+  uint8_t tens = had ? (sh[slot].ip[3] / 10 + 1) % 10 : 0;
+  for (uint8_t k = 0; k < 10; k++, tens = (tens + 1) % 10) {
+    IPAddress ip(192, 168, 4, tens * 10 + slot + 2);
+    bool taken = false;
+    for (uint8_t i = 0; i < SLOT_COUNT; i++) if (sh[i].ip == ip) taken = true;
+    if (!taken) return ip;
+  }
+  return IPAddress(192, 168, 4, 100 + slot);   // not reached: ten addresses, five slots
 }
 
 void slotSave(uint8_t slot) {
@@ -963,10 +1205,13 @@ void slotSave(uint8_t slot) {
 
 bool safeSend(bool on) {
   ShellySlot& s = sh[SLOT_SAFE];
-  if (!s.paired || !s.gen) return false;
+  if (!s.paired) return false;
+  if (!s.idOk) { uint8_t mac[6], g = slotVerify(SLOT_SAFE, mac); if (g) s.gen = g; }
+  if (!s.idOk) return false;
   const char* p = s.gen == 1 ? (on ? "/relay/0?turn=on" : "/relay/0?turn=off")
                              : (on ? "/rpc/Switch.Set?id=0&on=true" : "/rpc/Switch.Set?id=0&on=false");
   bool ok = httpGet(s.ip, p, HTTP_TIMEOUT_MS);
+  if (!ok) s.idOk = false;
   if (!ok && s.ok) { s.ok = false; flash("SAFE", 1000); soundPlay(SND_LINK_OFF); }
   if (ok) s.ok = true;
   return ok;
@@ -975,8 +1220,10 @@ bool safeSend(bool on) {
 bool roomSend(bool on) {             // the room light Shelly: on / off (blocks up to HTTP_TIMEOUT_MS)
   ShellySlot& s = sh[SLOT_ROOM];
   if (!s.paired) return false;
-  if (!s.gen) s.gen = shellyDetect(s.ip, HTTP_TIMEOUT_MS);
-  if (!s.gen) return false;
+  // nothing watches this one, so it is asked who it is every time
+  uint8_t mac[6], g = slotVerify(SLOT_ROOM, mac);
+  if (!g) return false;
+  s.gen = g;
   const char* p = s.gen == 1 ? (on ? "/relay/0?turn=on" : "/relay/0?turn=off")
                              : (on ? "/rpc/Switch.Set?id=0&on=true" : "/rpc/Switch.Set?id=0&on=false");
   bool ok = httpGet(s.ip, p, HTTP_START_TIMEOUT_MS);
@@ -994,7 +1241,7 @@ void safeApply(bool force) {
   if (safeSend(want) || force) safeOn = want;
 }
 
-// ---- pairing (setup → PAir: EnL / SAFE) -------------------------------------------------------------
+// ---- pairing (setup → PAir: EnL1-3 / SAFE / rooM) -------------------------------------------------------------
 // A new (or reset) Shelly makes its own open network "shelly...". We join it as a station (our own network
 // stays up), send it our network + the slot's fixed IP (WiFi.SetConfig), let it go, wait for it on our network,
 // then switch its own network off. Spec: "Pairing / re-pairing" (fw 1) + film-mode-spec §1.3 / §1.7.
@@ -1011,9 +1258,39 @@ bool pairWait(unsigned long ms) {   // waits while keeping sound and display ali
   return true;
 }
 
+bool roomKnownReset = false;         // linkTask asks the room light again
+
+// Forgets the Shelly of a slot (setup -> CLr, or paired again as another one). It keeps its address, see slotNewIp.
+void slotForget(uint8_t slot) {
+  ShellySlot& s = sh[slot];
+  s.paired = s.ok = s.idKnown = s.idOk = s.macKnown = s.helloed = s.tidied = false;
+  s.gen = 0;
+  slotSave(slot);
+  prefs.begin(slotNs(slot), false); prefs.remove("id"); prefs.end();
+  if (slot == SLOT_ROOM) { roomOn = false; roomKnownReset = true; }   // a light that is no longer ours never blocks START
+  if (slot == SLOT_SAFE) safeHandOff = false;
+  Serial.printf("Shelly %s: forgotten\n", slotName(slot));
+  panelDirty = true;
+}
+
+// On for 1 s, so you see which plug it is (15 Dec). The Shelly times it; "off" once more to be sure.
+void slotPulse(uint8_t slot) {
+  ShellySlot& s = sh[slot];
+  if (slot < ENL_COUNT) { cycN[slot]++; lampCycleAt = millis(); }
+  httpGet(s.ip, s.gen == 1 ? "/relay/0?turn=on&timer=1" : "/rpc/Switch.Set?id=0&on=true&toggle_after=1", HTTP_START_TIMEOUT_MS);
+  unsigned long t0 = millis();
+  while (millis() - t0 < 1300) { uiPump(); delay(LOOP_MS); }
+  httpGet(s.ip, s.gen == 1 ? "/relay/0?turn=off" : "/rpc/Switch.Set?id=0&on=false", HTTP_START_TIMEOUT_MS);
+}
+
+void enlSelect(uint8_t n, bool ask);   // section 7
+
 bool pairShelly(uint8_t slot) {
   pairCancel = false;
-  flash(slot == SLOT_ENL ? "PAir EnL" : slot == SLOT_SAFE ? "PAir SAF" : "PAirrooM", 600000);
+  char t[12];
+  snprintf(t, sizeof(t), "PAir%s", SLOT_CODES[slot]);
+  pairBusy = true;
+  flash(t, 600000);
   Serial.println("Pairing: looking for a Shelly network");
   WiFi.mode(WIFI_AP_STA);
   String target;
@@ -1021,9 +1298,15 @@ bool pairShelly(uint8_t slot) {
   while (target.length() == 0 && millis() - t0 < PAIR_SCAN_TIMEOUT_MS) {
     int n = WiFi.scanNetworks(false, false);
     int best = -1000;
+    // 15 Dec ("failed" with no word why): what each scan saw
+    if (n < 0) Serial.printf("Pairing: the scan itself failed (%d)\n", n);
+    else Serial.printf("Pairing: %d network(s) seen\n", n);
     for (int i = 0; i < n; i++) {
       String s = WiFi.SSID(i);
       String l = s; l.toLowerCase();
+      if (l.startsWith("shelly"))
+        Serial.printf("  %s, %d dBm, %s\n", s.c_str(), (int)WiFi.RSSI(i),
+                      WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "open" : "with a password: not used (reset it)");
       if (l.startsWith("shelly") && WiFi.encryptionType(i) == WIFI_AUTH_OPEN && WiFi.RSSI(i) > best) {
         best = WiFi.RSSI(i); target = s;
       }
@@ -1031,21 +1314,49 @@ bool pairShelly(uint8_t slot) {
     WiFi.scanDelete();
     if (target.length() == 0 && !pairWait(1000)) break;
   }
+  if (pairCancel) Serial.println("Pairing: cancelled (knob pressed)");
+  else if (!target.length()) Serial.println("Pairing: no open shelly... network found. Reset the Shelly: unplug it, plug it in, "
+                                            "and within 60 s hold its button for 10 s");
   bool ok = false;
-  IPAddress newIp(192, 168, 4, slot + 2);   // .2 enlarger, .3 safelight, .4 room light
+  IPAddress newIp = slotNewIp(slot);
   if (target.length()) {
     Serial.print("Pairing: joining "); Serial.println(target);
-    WiFi.begin(target.c_str());
-    unsigned long t1 = millis();
-    while (WiFi.status() != WL_CONNECTED && millis() - t1 < 15000 && pairWait(100)) {}
-    uint8_t gen = WiFi.status() == WL_CONNECTED ? shellyDetect(SHELLY_FACTORY_IP, 2000) : 0;
+    // 15 Dec (joined, then "no answer"): every step gets more than one try, and the log says which one failed
+    for (uint8_t k = 0; k < 2 && WiFi.status() != WL_CONNECTED && !pairCancel; k++) {
+      if (k) { Serial.println("Pairing: joining again"); WiFi.disconnect(false, true); pairWait(500); }
+      WiFi.begin(target.c_str());
+      unsigned long t1 = millis();
+      while (WiFi.status() != WL_CONNECTED && millis() - t1 < 15000 && pairWait(100)) {}
+    }
+    bool joined = WiFi.status() == WL_CONNECTED;
+    if (joined) { Serial.print("Pairing: joined, our address there "); Serial.println(WiFi.localIP()); }
+    else Serial.printf("Pairing: could not join it (status %d)\n", (int)WiFi.status());
+    uint8_t newMac[6];
+    bool newMacOk = false;
+    uint8_t gen = 0;
+    for (uint8_t k = 0; k < 5 && joined && !gen && !pairCancel; k++) {
+      if (!pairWait(k ? 1000 : 300)) break;
+      gen = shellyDetect(SHELLY_FACTORY_IP, 2000, newMac, &newMacOk);
+      if (!gen) Serial.printf("Pairing: /shelly, no answer (HTTP %d), Wi-Fi status %d\n", httpLastCode, (int)WiFi.status());
+    }
+    if (gen) Serial.printf("Pairing: it answers, gen %u%s\n", gen, newMacOk ? "" : ", but gives no mac: refused");
+    if (!newMacOk) gen = 0;          // without it there is no telling it from another one later
     bool sent = false;
     if (gen >= 2) {
       String j = String("{\"config\":{\"sta\":{\"ssid\":\"") + apSsid + "\",\"pass\":\"" + apPass +
                  "\",\"enable\":true,\"ipv4mode\":\"static\",\"ip\":\"" + newIp.toString() +
                  "\",\"netmask\":\"255.255.255.0\",\"gw\":\"" + AP_IP.toString() + "\",\"nameserver\":\"" + AP_IP.toString() + "\"}}}";
-      sent = httpPost(SHELLY_FACTORY_IP, "/rpc/WiFi.SetConfig", j, 3000);
-      if (sent) httpGet(SHELLY_FACTORY_IP, "/rpc/Shelly.Reboot", 1000);    // applies it for sure
+      for (uint8_t k = 0; k < 3 && !sent && !pairCancel; k++) {
+        if (k && !pairWait(1000)) break;
+        bool done = httpPost(SHELLY_FACTORY_IP, "/rpc/WiFi.SetConfig", j, 5000);
+        int code = httpLastCode;
+        Serial.printf("Pairing: our network sent to it, HTTP %d\n", code);
+        if (done) {
+          sent = true;
+          httpGet(SHELLY_FACTORY_IP, "/rpc/Shelly.Reboot", 1000);    // applies it for sure
+        } else if (code < 0 && code != HTTPC_ERROR_CONNECTION_REFUSED) sent = true;   // no reply: it may have left for
+                                                                                      // our network already, so wait there
+      }
     } else if (gen == 1) {
       String path = String("/settings/sta?enabled=1&ssid=") + apSsid + "&key=" + apPass +
                     "&ipv4_method=static&ip=" + newIp.toString() + "&netmask=255.255.255.0&gateway=" + AP_IP.toString();
@@ -1053,30 +1364,45 @@ bool pairShelly(uint8_t slot) {
     }
     WiFi.disconnect(false, true);
     WiFi.mode(WIFI_AP);
-    Serial.println(sent ? "Pairing: config sent, waiting for it on our network" : "Pairing: no answer from the Shelly");
+    Serial.println(sent ? "Pairing: waiting for it on our network" : "Pairing: not set up");
     if (sent) {
       unsigned long t2 = millis();
       while (millis() - t2 < PAIR_JOIN_TIMEOUT_MS) {
         if (!pairWait(1000)) break;
-        uint8_t g = shellyDetect(newIp, HTTP_TIMEOUT_MS);
-        if (g) {
+        uint8_t mac[6];
+        bool macOk = false;
+        uint8_t g = shellyDetect(newIp, HTTP_TIMEOUT_MS, mac, &macOk);
+        if (g && macOk && memcmp(mac, newMac, 6) == 0) {   // the one just set up, not the old one still plugged in
+          for (uint8_t i = 0; i < SLOT_COUNT; i++)         // it was another one's: only here now
+            if (i != slot && sh[i].paired && memcmp(sh[i].id, newMac, 6) == 0) slotForget(i);
           sh[slot].ip = newIp; sh[slot].gen = g; sh[slot].paired = true;
+          sh[slot].helloed = sh[slot].tidied = false;
           // its own network off: nobody else can get in
           if (g >= 2) httpPost(newIp, "/rpc/WiFi.SetConfig", "{\"config\":{\"ap\":{\"enable\":false}}}", 2000);
           else httpGet(newIp, "/settings/ap?enabled=0", 2000);
+          sh[slot].macKnown = false;                       // the old one is no longer watched
           slotSave(slot);
+          slotIdSave(slot, newMac);
+          sh[slot].idOk = true;
+          slotTidy(slot);                                  // the room light too: nothing else says hello to it
           ok = true;
           break;
         }
       }
+      if (!ok) { Serial.println("Pairing: it never answered on our network"); staListPrint("Pairing: there now"); }
     }
   }
   WiFi.mode(WIFI_AP);
+  pairBusy = false;
   if (ok) {
-    if (slot == SLOT_ENL) { linkOk = false; linkSet(true); }   // double beep
-    else if (slot == SLOT_SAFE) { sh[SLOT_SAFE].ok = true; soundPlay(SND_LINK_ON); safeApply(true); }
-    else { sh[SLOT_ROOM].ok = true; soundPlay(SND_LINK_ON); roomSend(false); }   // room light: paired, left off
     flash("PAir Good", 2500);
+    soundPlay(SND_LINK_ON);
+    slotPulse(slot);                 // on for a second: this is the one
+    if (slot == SLOT_SAFE) { sh[slot].ok = true; safeApply(true); }
+    else if (slot == SLOT_ROOM) { sh[slot].ok = true; roomSend(false); }   // room light: paired, left off
+    else if (slot == enl) { linkOk = true; panelDirty = true; }
+    else if (!shellyPaired) enlSelect(slot, true);      // there was none in use
+    if (!shellyPaired && enlPaired()) enlSelect(enlFirst(), true);   // the one in use was paired again as a light
     Serial.println("Pairing: done");
   } else {
     soundPlay(SND_ERROR);
@@ -1107,11 +1433,11 @@ bool safeWanted() {
 
 bool linkReady() {                  // there is an enlarger Shelly to talk to (detects it if needed)
   if (WiFi.softAPgetStationNum() == 0) return false;
-  if (!shellyGen) {
-    shellyGen = shellyDetect(shellyIp, HTTP_TIMEOUT_MS);
-    if (!shellyGen) shellyFind();
-  }
-  return shellyGen != 0;
+  // never a lamp order to an address only: the Shelly there must have said it is the paired one (15 Dec)
+  if (sh[enl].idOk) return true;
+  uint8_t mac[6], g = slotVerify(enl, mac, HTTP_START_TIMEOUT_MS);
+  if (g) { shellyGen = g; return true; }
+  return shellyFind();
 }
 
 void refuseNoLink() {
@@ -1120,16 +1446,16 @@ void refuseNoLink() {
   linkSet(false);
 }
 
-// Starts one exposure of `tenths`; false (and the refusal sound) if the Shelly didn't confirm
-bool exposureStart(uint32_t tenths) {
+// Starts the lamp for `ms` (LAG included); false (and the refusal sound) if the Shelly didn't confirm
+bool exposureStartMs(uint32_t ms) {
   endOffAt = 0;                     // a pending safety "off" must not cut this exposure
   if (!linkReady()) { refuseNoLink(); return false; }
-  uint32_t ms = tenths * 100 + cfg.lagMs;   // + the lamp's lag (LAG, 0 = none)
   if (!shellyOn(ms)) {
     shellyOff();                    // in case it did switch on and only the answer was lost
     refuseNoLink();
     return false;
   }
+  held = false;
   expStart = millis();
   expMs = (long)ms;
   lampCycleCount();
@@ -1141,6 +1467,9 @@ bool exposureStart(uint32_t tenths) {
   panelDirty = true;
   return true;
 }
+
+// Starts one exposure of `tenths`
+bool exposureStart(uint32_t tenths) { return exposureStartMs(tenths * 100 + cfg.lagMs); }   // + the lamp's lag (LAG, 0 = none)
 
 uint32_t burnTenths() {               // what START exposes now with burn on
   uint32_t t = idxToTenths(cfg.idx, cfg.baseT);
@@ -1158,8 +1487,42 @@ void burnSet(bool on, bool sound) {
 
 // LED 1 linked (26 Nov: to tell it from the bar): a heartbeat — on, with a short off blink every 2.5 s.
 // LEDs 2-8 are only ever steady or blinking evenly, so the rhythm says "link", even under the safelight.
+// 15 Dec: with several enlargers paired, the one in use: one, two or three short off blinks in a row.
 const unsigned long LINK_BEAT_MS = 2500, LINK_BEAT_OFF_MS = 150;
-bool linkBeat(unsigned long now) { return now % LINK_BEAT_MS >= LINK_BEAT_OFF_MS; }
+bool linkBeat(unsigned long now, uint8_t blinks = 1) {
+  unsigned long t = now % LINK_BEAT_MS;
+  return t >= (2UL * blinks - 1) * LINK_BEAT_OFF_MS || (t / LINK_BEAT_OFF_MS) % 2;
+}
+
+// Use another enlarger (15 Dec): its own mode, times and lag; strip and burn are the old one's, off. Only with the
+// timer at rest. ask = see now whether it is there (blocks up to HTTP_TIMEOUT_MS); START asks by itself anyway.
+void enlSelect(uint8_t n, bool ask) {
+  if (n >= ENL_COUNT || n == enl || ui == UI_EXPOSING || ui == UI_STRIP_WAIT || ui == UI_FOCUS) return;
+  bool film = cfg.mode == MODE_FILM;
+  if (endOffAt) { endOffAt = 0; shellyOff(); }    // the last exposure's safety "off" is for the old one
+  settingsSave();
+  saveAt = 0;
+  lampCyclesSave();
+  sh[enl].ok = sh[enl].idOk = sh[enl].helloed = false;
+  enl = n;
+  prefs.begin("timer", false); prefs.putUChar("enl", enl); prefs.end();
+  enlAway = 0; enlHello = 0;
+  enlSettingsLoad();
+  if (film) cfg.mode = MODE_FILM;
+  stripMode = 0;
+  burnSet(false, false);
+  sh[enl].ok = sh[enl].idOk = sh[enl].helloed = false;
+  uint8_t mac[6], g = ask ? slotVerify(enl, mac) : 0;
+  if (g) { sh[enl].gen = g; sh[enl].ok = true; }
+  Serial.printf("Enlarger in use: %s%s\n", SLOT_CODES[enl], !ask ? "" : g ? "" : " (not there)");
+  panelDirty = true;
+}
+
+void enlFlash() {                    // "EnL   2"
+  char t[12];
+  snprintf(t, sizeof(t), "EnL    %u", enl + 1);
+  flash(t, 1000);
+}
 
 // LED bar (25 Nov, copied from the Filmomat): LEDs 2-8 = -3 ... 0 ... +3, LED 5 = 0, engraved on the face.
 // F-stop strips sit where they fall around the time on the display (0 = the middle strip, n even: one more
@@ -1191,11 +1554,12 @@ void exposureStop() {
   shellyOff();
   soundNow(SND_STOP);
   endOffAt = 0;
-  if (burnTarget && ui == UI_EXPOSING) {   // a piece of the base stopped early: note what the sheet did get
+  if (burnTarget && ui == UI_EXPOSING && !held) {   // a piece of the base stopped early: note what the sheet did get
     uint32_t got = (uint32_t)((millis() - expStart) / 100);
     burnDone = min(burnTarget, burnDone + got);
-    burnTarget = 0;
   }
+  burnTarget = 0;                    // held: holdStart already noted it
+  held = false;
   if (stripRun) { stripEnd(false); flash("StoP", 1000); }
   else ui = UI_IDLE;
   safeApply();
@@ -1244,7 +1608,10 @@ void stripNext() {
 
 // ---- focus: the FOCUS key (S2, 27 Nov; was START held 1 s), timer idle (film-mode-spec §1.6) -------------
 bool shellyFocusOn() {
-  return httpGet(shellyIp, shellyGen == 1 ? "/relay/0?turn=on" : "/rpc/Switch.Set?id=0&on=true", HTTP_START_TIMEOUT_MS);
+  unsigned long t0 = millis();
+  bool ok = httpGet(shellyIp, shellyGen == 1 ? "/relay/0?turn=on" : "/rpc/Switch.Set?id=0&on=true", HTTP_START_TIMEOUT_MS);
+  Serial.printf("Shelly focus on: %s in %lu ms\n", ok ? "confirmed" : "NO answer", millis() - t0);
+  return ok;
 }
 void focusStartNow() {
   if (cfg.ra4) { soundPlay(SND_ERROR); return; }
@@ -1267,6 +1634,7 @@ void focusEnd() {
 }
 
 void viewClose(bool sound);        // section 8
+void viewTap();
 void refuse();
 // START (on release when idle, so a hold can become focus), pedal (always at once)
 void startGo() {
@@ -1274,8 +1642,14 @@ void startGo() {
     case UI_EXPOSING: exposureStop(); break;
     case UI_STRIP_WAIT: stripNext(); break;
     case UI_FOCUS: focusEnd(); break;
-    case UI_VIEW: viewClose(true); break;   // START / pedal with a view open only confirms it (as the Rotator)
+    case UI_VIEW: viewTap(); break;         // 15 Dec: START / pedal in the MODE view = the knob tap, as in setup
     case UI_IDLE:
+      if (!enlPaired() && !cfg.ra4) {   // the display says PAir: do it (not in the dark, it can't be seen)
+        pairSlot = 0;
+        pairShelly(pairSlot);
+        lastInputMs = millis();
+        break;
+      }
       if (roomOn) { refuse(); flash("   rooM", 1200); break; }   // the room light is on: never expose (26 Nov)
       if (stripMode) stripBegin();
       else if (burnOn && inMode(MODE_FSTOP)) {
@@ -1293,7 +1667,12 @@ void startGo() {
 void timerTask() {
   unsigned long now = millis();
   if (endOffAt && (long)(now - endOffAt) >= 0) { endOffAt = 0; shellyOff(); }
-  if (ui == UI_EXPOSING) {
+  if (ui == UI_EXPOSING && held) {
+    if (now - heldAt >= HOLD_MAX_MS) { exposureStop(); flash("HoLd oFF", 1500); }   // too long: cancelled
+    static bool lastBlink = false;   // the remaining time blinks
+    bool b = (now / 400) % 2;
+    if (b != lastBlink) { lastBlink = b; panelDirty = true; }
+  } else if (ui == UI_EXPOSING) {
     long el = (long)(now - expStart);
     if (el >= expMs) { exposureEnded(); return; }
     if (beatAt >= 0 && el >= beatAt) {
@@ -1317,7 +1696,7 @@ void timerTask() {
 // 8. UI  (film-mode-spec §1.2–1.4b, 1.6)
 //
 //  START / pedal  idle: start (on press, 27 Nov) | running: stop at once | next strip
-//                 a view open (MODE): only confirms it, starts nothing (as the Rotator and film mode)
+//                 a view open (MODE): into the item / keep its value, as the knob tap; starts nothing
 //                 list: go into the mode shown | setup: save, up to the list | focus: lamp off
 //  RESET          view open / strip armed: close / disarm | otherwise: up to the mode list (in the list: back)
 //                 running / between strips: stop at once (27 Nov; was held 1 s) | setup: save, up to the list
@@ -1363,16 +1742,49 @@ uint8_t fsIndex(uint8_t den) { for (uint8_t i = 0; i < FS_COUNT; i++) if (FS_DEN
 void readOut(uint8_t n) { for (uint8_t i = 0; i < n && i < SOUND_QUEUE; i++) soundPlay(SND_READ); }
 
 // ---- views (MODE tap) -------------------------------------------------------------------------------
+void viewEnlApply() {                // "EnL": the one shown is now in use
+  if (viewEnl == enl) return;
+  enlSelect(viewEnl, true);
+  enlFlash();
+}
+
 void viewClose(bool sound) {
   ui = UI_IDLE;
+  bool enlChosen = viewEdit && viewI == 5;
   viewI = 0;
+  viewEdit = false;
   settingsSave();
+  if (enlChosen) viewEnlApply();
   if (sound) soundPlay(SND_EDIT_OK);
+  panelDirty = true;
+}
+
+// The view's items in order: (several enlargers paired: which one, 15 Dec) f-stops base, step, strips, kind;
+// seconds without the base
+Settings viewUndo;
+void viewMove(int d) {
+  static const uint8_t F[] = { 5, 3, 1, 2, 4 }, S[] = { 5, 1, 2, 4 };
+  const uint8_t* o = inMode(MODE_SEC) ? S : F;
+  uint8_t n = inMode(MODE_SEC) ? 4 : 5, i = 0;
+  if (enlPaired() < 2) { o++; n--; }   // one enlarger: nothing to choose
+  while (i < n && o[i] != viewI) i++;
+  i = (i + n + d) % n;               // wraps, as setup
+  viewI = o[i];
+}
+void viewTap() {                     // knob tap in the view: into the item, or keep its value
+  if (!viewEdit) { viewEdit = true; viewUndo = cfg; viewEnl = enl; soundPlay(SND_EDIT_IN); }
+  else {
+    viewEdit = false;
+    settingsSave();
+    if (viewI == 5) viewEnlApply();
+    soundPlay(SND_EDIT_OK);
+  }
   panelDirty = true;
 }
 
 void viewTurn(int16_t steps) {
   int d = steps > 0 ? 1 : -1;
+  if (!viewEdit) { viewMove(d); if (!soundBusy()) soundPlay(SND_CLICK); return; }
   if (viewI == 3) {                  // base time: 0.1 s per click, faster when turned fast (as the seconds mode)
     uint32_t b = cfg.baseT;           // (knobDt: knobTurn already took this click's time; 19 Nov fix: it jumped 5 s)
     for (int16_t i = 0; i < abs(steps); i++) b = secTurn(b, d, i ? 0 : knobDt);
@@ -1384,7 +1796,12 @@ void viewTurn(int16_t steps) {
     if (!soundBusy()) soundPlay(b % 10 == 0 ? SND_CLICK_STOP : SND_CLICK);
     return;
   }
-  if (viewI == 1) {
+  if (viewI == 5) {                  // which enlarger: only the paired ones
+    int n = viewEnl + d;
+    while (n >= 0 && n < ENL_COUNT && !sh[n].paired) n += d;
+    if (n < 0 || n >= ENL_COUNT) { soundPlay(SND_ERROR); return; }
+    viewEnl = n;
+  } else if (viewI == 1) {
     if (inMode(MODE_SEC)) cfg.secStepI = constrain((int)cfg.secStepI + d, 0, SEC_STEP_COUNT - 1);
     else cfg.fsDen = FS_DENS[constrain((int)fsIndex(cfg.fsDen) + d, 0, FS_COUNT - 1)];
   } else if (viewI == 4) {           // strip kind: right = SinG, left = InC
@@ -1441,14 +1858,43 @@ void modeEnter(uint8_t m) {
 
 // ---- setup (SEt) ------------------------------------------------------------------------------------
 enum SetupItem : uint8_t {
-  SET_BRIGHT, SET_LEDS, SET_LIGHT, SET_METRO, SET_CLICKS, SET_PAUSE, SET_PEEK, SET_FOC, SET_LAG, SET_SAFE_FOC, SET_SAFE_EXP, SET_PAIR,
+  SET_BRIGHT, SET_LEDS, SET_LIGHT, SET_METRO, SET_CLICKS, SET_PAUSE, SET_PEEK, SET_FOC, SET_LAG, SET_SAFE_FOC, SET_SAFE_EXP,
+  SET_PED1, SET_PED2, SET_PAIR, SET_FORGET, SET_NET,
   SET_BLE, SET_LOG, SET_CYCLES, SET_VERSION, SET_COUNT
 };
-const char* const SETUP_NAMES[SET_COUNT] = { "bri", "LEdS", "LiGt", "tic", "CLic", "PAuS", "r4 t", "FOC", "LAG", "SF F", "SF E", "PAir", "bLE", "LoG", "CYC", "uEr" };
+const char* const SETUP_NAMES[SET_COUNT] = { "bri", "LEdS", "LiGt", "tic", "CLic", "PAuS", "r4 t", "FOC", "LAG", "SF F", "SF E", "PEd1", "PEd2", "PAir", "CLr", "nEt", "bLE", "LoG", "CYC", "uEr" };
+// 15 Dec: a tap on an item shows its full name once (scrolling if longer than 8), then its value (blinking,
+// to change it); turning the knob skips the name. Nothing scrolls by itself while moving through the list (first
+// try: after 1 s at rest, dropped). Read-only items (CYC, uEr): a tap only shows the name.
+// Words chosen for 7 segments (no K, M is wide, W shows as UU, X as H).
+const char* const SETUP_LONG[SET_COUNT] = { "briGHtnESS", "LEd bAr", "PAnEL LiGHt", "tiC SoUnd", "CLiC SoUnd",
+  "StriP PAUSE", "rA4 - tAP For tiME", "FoCUS tiME", "LAMP LAG", "SAFE oFF For FoCUS", "SAFE oFF dUrinG EHPoSUrE",
+  "PEdAL 1", "PEdAL 2", "PAir A SHELLY", "ForGEt A SHELLY", "tiMEr Wi-Fi", "bLUEtootH APPS", "FiLM LoG", "SHELLY CYCLES", "uErSion" };
+const unsigned long SETUP_NAME_HOLD_MS = 600, SETUP_NAME_STEP_MS = 200;
+unsigned long setupNameAt = 0;       // when the tap asked for the name (0 = none / skipped)
+// The full name of the current item into seg while it is due (true), else false: the short code and value
+bool setupLongName(uint8_t seg[8], unsigned long now) {
+  if (!setupNameAt) return false;
+  unsigned long el = now - setupNameAt;
+  uint8_t g[48];
+  uint8_t n = segRender(SETUP_LONG[setupItem], g, sizeof(g));
+  uint8_t steps = n > 8 ? n - 8 : 0;
+  unsigned long total = 2 * SETUP_NAME_HOLD_MS + steps * SETUP_NAME_STEP_MS;
+  if (n <= 8) total += 400;
+  if (el >= total) { setupNameAt = 0; return false; }
+  long off = el < SETUP_NAME_HOLD_MS ? 0 : (long)((el - SETUP_NAME_HOLD_MS) / SETUP_NAME_STEP_MS);
+  if (off > steps) off = steps;
+  for (uint8_t i = 0; i < 8; i++) seg[i] = off + i < n ? g[off + i] : 0;
+  return true;
+}
 
 void listOpen();
 Settings setupUndo;                  // the settings before going into an item (RESET puts them back)
-uint8_t pairUndo = SLOT_ENL;
+uint8_t pairUndo = 0;
+// 14 Dec: nEt shows the timer's own network: "nEt" + the end of its name; tap: the password, 8 characters
+// at a time (turn for the next 8; a dot on the last digit = more follows). Read only.
+uint8_t netPage = 0;
+uint8_t netPages() { return max(1, (int)(strlen(apPass) + 7) / 8); }
 
 void setupOpen() {
   ui = UI_SETUP;
@@ -1477,17 +1923,35 @@ void bleDrop();
 // knob tap / START in setup: into the item, or confirm it (PAir: start the search; bLE: forget every app)
 void setupEnter() {
   if (!setupEdit) {
-    if (setupItem == SET_VERSION || setupItem == SET_CYCLES) { soundPlay(SND_ERROR); return; }   // nothing to change
+    if (setupItem == SET_VERSION || setupItem == SET_CYCLES) {   // nothing to change: just its name
+      setupNameAt = millis(); panelDirty = true; return;
+    }
     if (setupItem == SET_BLE && pairCount() == 0) { soundPlay(SND_ERROR); return; }             // nothing to clear
+    if (setupItem == SET_FORGET) {
+      bool any = false;
+      for (uint8_t i = 0; i < SLOT_COUNT; i++) any |= sh[i].paired;
+      if (!any) { soundPlay(SND_ERROR); return; }
+      forgetSel = 0;                 // "no" first: two taps in a row forget nothing
+    }
     setupUndo = cfg; pairUndo = pairSlot;
+    netPage = 0;
     setupEdit = true;
+    setupNameAt = millis();          // its full name first, then the value
     soundPlay(SND_EDIT_IN);
   } else {
-    setupEdit = false;
+    setupEdit = false; setupNameAt = 0;
     settingsSave();
     soundPlay(SND_EDIT_OK);
     safeApply();                     // SF F / SF E may have changed
     if (setupItem == SET_PAIR) { pairShelly(pairSlot); lastInputMs = millis(); }
+    if (setupItem == SET_FORGET && forgetSel) {
+      slotForget(forgetSel - 1);
+      forgetSel = 0;
+      if (!shellyPaired && enlPaired()) enlSelect(enlFirst(), true);   // it was the one in use
+      soundPlay(SND_RESET_DONE);
+      flash("  donE", 1000);
+      lastInputMs = millis();
+    }
     if (setupItem == SET_BLE) {      // "bLE  CLr" confirmed: every paired app must pair again
       pairClearAll();
       bleDrop();                     // an app on the line goes too
@@ -1501,7 +1965,7 @@ void setupEnter() {
 void setupCancel() {                 // RESET while changing an item: as it was
   cfg = setupUndo; pairSlot = pairUndo;
   filmLogOn = cfg.rollLog;
-  setupEdit = false;
+  setupEdit = false; setupNameAt = 0;
   panelDisplayControl();
   lightApply();
   soundPlay(SND_RESET_DONE);
@@ -1521,7 +1985,13 @@ void setupTurn(int d) {
     case SET_LAG:      cfg.lagMs = constrain((int)cfg.lagMs + d * LAG_STEP_MS, 0, (int)LAG_MAX_MS); break;
     case SET_SAFE_FOC: cfg.safeFoc = !cfg.safeFoc; break;
     case SET_SAFE_EXP: cfg.safeExp = !cfg.safeExp; break;
-    case SET_PAIR:     pairSlot = (pairSlot + (d > 0 ? 1 : 2)) % 3; break;   // EnL / SAFE / rooM
+    case SET_NET:      netPage = constrain((int)netPage + d, 0, netPages() - 1); break;
+    case SET_PED1:     cfg.ped1 = (cfg.ped1 + PED_COUNT + d) % PED_COUNT; break;
+    case SET_PED2:     cfg.ped2 = (cfg.ped2 + PED_COUNT + d) % PED_COUNT; break;
+    case SET_PAIR:     pairSlot = (pairSlot + SLOT_COUNT + d) % SLOT_COUNT; break;   // EnL1-3 / SAFE / rooM
+    case SET_FORGET:                 // "no" and the paired ones
+      do forgetSel = (forgetSel + SLOT_COUNT + 1 + d) % (SLOT_COUNT + 1); while (forgetSel && !sh[forgetSel - 1].paired);
+      break;
     case SET_LOG:      cfg.rollLog = !cfg.rollLog; filmLogOn = cfg.rollLog; break;
     default: break;
   }
@@ -1532,7 +2002,7 @@ void ra4Set(bool on) {
   if (on && ui == UI_FOCUS) focusEnd();          // darkness: the focus lamp goes off too
   if (on && roomOn) roomSend(false);             // and the room light
   cfg.ra4 = on;
-  if (ui == UI_VIEW) { ui = UI_IDLE; viewI = 0; }
+  if (ui == UI_VIEW) { ui = UI_IDLE; viewI = 0; viewEdit = false; }
   if (ui == UI_SETUP || ui == UI_LIST) uiHome();
   settingsSave();
   ra4PeekUntil = 0;
@@ -1550,13 +2020,8 @@ void tapMode() {
   if (cfg.ra4) { readOut(inMode(MODE_SEC) ? SEC_STEPS[cfg.secStepI] / 10 : cfg.fsDen); return; }
   switch (ui) {
     case UI_SETUP: soundPlay(SND_ERROR); break;   // 26 Nov: setup is a list (knob + tap), MODE is for the views
-    case UI_IDLE: ui = UI_VIEW; viewI = inMode(MODE_FSTOP) ? 3 : 1; soundPlay(SND_EDIT_IN); break;   // f-stops: base first (19 Nov)
-    case UI_VIEW:
-      if (viewI == 3) { viewI = 1; soundPlay(SND_EDIT_IN); }        // base -> F/S step
-      else if (viewI == 1) { viewI = 2; soundPlay(SND_EDIT_IN); }   // step -> strips
-      else if (viewI == 2) { viewI = 4; soundPlay(SND_EDIT_IN); }   // strips -> kind (InC / SinG, 25 Nov)
-      else viewClose(true);
-      break;
+    case UI_IDLE: ui = UI_VIEW; viewEnl = enl; viewI = enlPaired() > 1 ? 5 : inMode(MODE_FSTOP) ? 3 : 1; soundPlay(SND_EDIT_IN); break;   // f-stops: base first (19 Nov)
+    case UI_VIEW: viewClose(true); break;    // 15 Dec: the knob moves between the items; MODE closes
     default: break;
   }
   lastInputMs = millis();
@@ -1575,7 +2040,10 @@ void tapStripKey(char m) {
 // RESET on press (not running; running = the 1 s hold in keysProcess)
 void resetPress() {
   switch (ui) {
-    case UI_VIEW: viewClose(true); break;
+    case UI_VIEW:
+      if (viewEdit) { cfg = viewUndo; viewEdit = false; soundPlay(SND_RESET_DONE); }   // put it back, stay in the view
+      else viewClose(true);
+      break;
     case UI_IDLE:
       if (burnOn) { burnSet(false, true); cfg.idx = 0; }   // the sheet is done: burn off, back on the base
       else if (stripMode) { stripMode = 0; soundPlay(SND_RESET_DONE); }
@@ -1599,7 +2067,7 @@ bool startPress() {                  // true = the press was used
       if (listI == LIST_SETUP) setupOpen(); else modeEnter(listI);
       return true;
     case UI_SETUP: setupEnter(); return true;
-    case UI_VIEW: viewClose(true); return true;       // confirms the view, starts nothing (19 Nov)
+    case UI_VIEW: viewTap(); return true;             // 15 Dec: as the knob tap (MODE closes); never starts anything
     case UI_FILM: filmStartKey(); return true;        // film: on press (no focus)
     default: return false;
   }
@@ -1647,6 +2115,7 @@ void knobTurn(int16_t steps) {
       if (cfg.clicks && !soundBusy()) soundPlay(SND_CLICK);
       break;
     case UI_SETUP:
+      setupNameAt = 0;               // turning skips the name
       if (setupEdit) setupTurn(d); else setupMove(d);
       if (!soundBusy()) soundPlay(SND_CLICK);
       break;
@@ -1668,7 +2137,7 @@ void knobTap() {
       else if (shortTap) startGo();
       break;
     case UI_STRIP_WAIT: if (shortTap) startGo(); break;
-    case UI_VIEW: viewClose(true); break;
+    case UI_VIEW: viewTap(); break;
     case UI_LIST: startPress(); break;
     case UI_SETUP: setupEnter(); break;
     case UI_FILM: filmKnobTap(); break;
@@ -1725,20 +2194,99 @@ void knobTask() {
   }
 }
 
-void pedalTask() {
+void roomToggle() {                  // the room light Shelly on / off (FOCUS held, or a pedal)
+  if (!sh[SLOT_ROOM].paired) { refuse(); flash("no rooM", 1000); }
+  else if (!roomOn && cfg.ra4) { refuse(); flash("r4 rooM", 1000); }
+  else if (roomSend(!roomOn)) { soundPlay(roomOn ? SND_EDIT_OK : SND_LINK_OFF); flash(roomOn ? "rooM on" : "rooMoFF", 1000); }
+  else { refuse(); flash("rooM --", 1000); }   // didn't answer
+}
+
+void safeToggle() {                  // the safelight off / on by hand (M held, or a pedal)
+  if (!sh[SLOT_SAFE].paired) { refuse(); flash("no SAFE", 1000); return; }
+  safeHandOff = !safeHandOff;
+  safeApply();
+  soundPlay(safeHandOff ? SND_LINK_OFF : SND_EDIT_OK);
+  flash(safeHandOff ? "SF  oFF" : "SF   on", 1000);
+}
+
+// ---- HOLD (pedal) -------------------------------------------------------------------------------------
+void holdStart() {
   unsigned long now = millis();
-  bool raw = digitalRead(PEDAL_PIN) != pedalRest;
-  if (raw != pedalRaw) { pedalRaw = raw; pedalChangeAt = now; }
-  if (raw != pedalDown && now - pedalChangeAt >= PEDAL_DEBOUNCE_MS) {
-    pedalDown = raw;
-    static unsigned long pedalActedAt = 0;
-    if (pedalDown && pedalActedAt && now - pedalActedAt < PEDAL_LOCKOUT_MS) {
-      Serial.println("Pedal: second press within 0.6 s ignored");
-    } else if (pedalDown) {
-      pedalActedAt = now;
-      lastInputMs = now;
+  long el = (long)(now - expStart);
+  long lit = el - (long)cfg.lagMs;   // light the sheet got (the lamp's lag gave none)
+  if (lit < 0) lit = 0;
+  long left = expMs - (long)cfg.lagMs - lit;
+  if (left <= 0) return;             // it is ending anyway
+  shellyOff();
+  if (burnTarget) burnDone = min(burnTarget, burnDone + (uint32_t)(el / 100));   // as exposureStop counts it
+  held = true;
+  heldLeftMs = left;
+  heldAt = now;
+  beatAt = -1;
+  soundNow(SND_STOP);
+  panelDirty = true;
+}
+
+void holdResume() {
+  if (exposureStartMs((uint32_t)heldLeftMs + cfg.lagMs)) return;   // + LAG again: the lamp warms up again
+  held = true;                       // the Shelly didn't answer: still held (exposureStartMs refused aloud)
+}
+
+// What a pedal does. The lights and the focus only with the timer at rest (never during an exposure or between
+// strips: the paper is out); START and RESET as their keys.
+void pedalAct(uint8_t act) {
+  bool rest = ui == UI_IDLE || ui == UI_VIEW || ui == UI_LIST;
+  switch (act) {
+    case PED_START:
       if (ui == UI_FILM) filmStartKey();
       else if (ui == UI_IDLE || ui == UI_VIEW || busy() || ui == UI_FOCUS) startGo();   // at once, never focus
+      break;
+    case PED_FOCUS:                  // focus on / off
+      if (ui == UI_FOCUS) focusEnd();
+      else if (ui == UI_IDLE || ui == UI_VIEW) {
+        if (ui == UI_VIEW) viewClose(false);
+        if (roomOn) { refuse(); flash("   rooM", 1200); }   // as the FOCUS key: not with the room light on
+        else focusStartNow();
+      } else refuse();
+      break;
+    case PED_ROOM:  if (rest) roomToggle(); else refuse(); break;
+    case PED_SAFE:  if (rest) safeToggle(); else refuse(); break;
+    case PED_RESET:                  // stops at once; film mode keeps RESET held on the timer itself
+      if (busy()) { exposureStop(); soundNow(SND_RESET_DONE); flash("StoP", 1000); }
+      else if (ui == UI_FILM) refuse();
+      else resetPress();
+      break;
+    case PED_HOLD:                   // exposure: lamp off, keep the rest | held: expose the rest
+      if (ui == UI_EXPOSING && held) holdResume();
+      else if (ui == UI_EXPOSING && !stripRun) holdStart();
+      else { refuse(); flash("no  HoLd", 1200); }   // idle, strips, film, menus: nothing to hold (15 Dec: say so)
+      break;
+    default: break;                  // oFF
+  }
+}
+
+void pedalTask() {
+  unsigned long now = millis();
+  for (uint8_t i = 0; i < 2; i++) {
+    Pedal& p = pedals[i];
+    bool raw = digitalRead(p.pin) != p.rest;
+    if (raw != p.raw) { p.raw = raw; p.changeAt = now; }
+    if (raw && p.down && now - p.changeAt >= PEDAL_RELEARN_MS) {   // held 5 s: this is its rest now
+      p.rest = !p.rest; p.raw = p.down = false; p.changeAt = now;
+      Serial.printf("Pedal %u: new rest level\n", i + 1);
+      continue;
+    }
+    if (raw != p.down && now - p.changeAt >= PEDAL_DEBOUNCE_MS) {
+      p.down = raw;
+      if (p.down && p.actedAt && now - p.actedAt < PEDAL_LOCKOUT_MS) {
+        Serial.printf("Pedal %u: second press within 0.6 s ignored\n", i + 1);
+      } else if (p.down) {
+        p.actedAt = now;
+        lastInputMs = now;
+        uint8_t act = (i ? cfg.ped2 : cfg.ped1) % PED_COUNT;
+        Serial.printf("Pedal %u: %s\n", i + 1, PED_NAMES[act]);
+        pedalAct(act);
+      }
     }
   }
 }
@@ -1814,10 +2362,7 @@ void keysProcess(uint8_t prev, uint8_t next) {
   if ((next & KEY_FOCUS) && !focusUsed && !(keysSwallow & KEY_FOCUS) && !(next & ~KEY_FOCUS)
       && (ui == UI_IDLE || ui == UI_LIST) && now - keyDownAt[1] >= ROOM_HOLD_MS) {
     focusUsed = true;
-    if (!sh[SLOT_ROOM].paired) { refuse(); flash("no rooM", 1000); }
-    else if (!roomOn && cfg.ra4) { refuse(); flash("r4 rooM", 1000); }
-    else if (roomSend(!roomOn)) { soundPlay(roomOn ? SND_EDIT_OK : SND_LINK_OFF); flash(roomOn ? "rooM on" : "rooMoFF", 1000); }
-    else { refuse(); flash("rooM --", 1000); }   // didn't answer
+    roomToggle();
   }
   if ((next & KEY_FOCUS) && (pressed & ~KEY_FOCUS)) focusUsed = true;   // another key meanwhile: not a focus tap
   if (released & KEY_FOCUS) {
@@ -1842,13 +2387,7 @@ void keysProcess(uint8_t prev, uint8_t next) {
   if (maSeen == KEY_M && (next & KEY_M) && !(keysSwallow & KEY_M) && !(next & KEY_MODE)
       && (ui == UI_IDLE || ui == UI_LIST) && now - keyDownAt[3] >= SAFE_HOLD_MS) {
     keysSwallow |= KEY_M;
-    if (!sh[SLOT_SAFE].paired) { refuse(); flash("no SAFE", 1000); }
-    else {
-      safeHandOff = !safeHandOff;
-      safeApply();
-      soundPlay(safeHandOff ? SND_LINK_OFF : SND_EDIT_OK);
-      flash(safeHandOff ? "SF  oFF" : "SF   on", 1000);
-    }
+    safeToggle();
   }
   if ((released & MA) && !(next & MA)) {
     if (!(keysSwallow & MA) && !(prev & KEY_MODE)) {
@@ -1918,10 +2457,12 @@ void uiTimeouts() {
 // 9. DISPLAY
 //
 //  idle f-stops  "-2F.3 6.3"  steps from the base and the F/S (strip armed: "A7F.3"), the time
-//  idle seconds  "A5Sc 12.5"   the same with "Sc"; from 1000 s minutes.seconds ("16.40")
+//  idle seconds  "SEc  12.5"   with a strip armed "A5Sc 12.5" (no room for the E); from 2 min
+//                "Min  5.00"   minutes.seconds (strip armed: "A5Mn 5.00"); counting down, minutes until 1 min is left
 //  exposing      "|||| 4.1"    in a strip: one bar per strip still to expose (2 per digit) + time left
 //  strip wait    "||| 25.2"    the next strip's bar and the total it will have blink (auto: the bar blinks fast)
-//  views         f-stops "bASE 10.0" -> "FStP 1-3" -> "Strp   7"; seconds "StEP 2.0" -> "Strp   7"; value blinking
+//  no enlarger   "PAir 10.0"   "PAir" blinking: none paired yet, START / knob tap / pedal pairs EnL1
+//  views         (several enlargers: "EnL    2" first) f-stops "bASE 10.0" -> "FStP 1-3" -> "Strp   7"; seconds "StEP 2.0" -> "Strp   7"; value blinking
 //  list          "- FStP -"    dashes blinking
 //  focus         "FOCUS4.59"   time left before it switches itself off
 //  film          section 8b (recipe screen, step screen, "AGit   8"), LEDs 1-8 = the steps; LED 8 = app connected
@@ -1930,9 +2471,9 @@ void uiTimeouts() {
 // =================================================================================================
 
 // A time right-aligned in digits 4-7 (timer_math.h timeText: "12.5", "999.9", then "16.40")
-void renderTime(uint8_t seg[8], uint32_t tenths) {
+void renderTime(uint8_t seg[8], uint32_t tenths, uint32_t minFrom = 0) {   // 0 = the mode's own
   char t[16];
-  timeText(tenths, t, sizeof(t));
+  timeText(tenths, t, sizeof(t), minFrom ? minFrom : inMode(MODE_SEC) ? MIN_FROM_SEC : MIN_FROM);
   segRender(t, seg + 4, 4);
 }
 
@@ -2011,7 +2552,9 @@ void render() {
 
   switch (ui) {
     case UI_IDLE: {
-      if (!linkOk) {                 // looking for the Shelly: "ShLY" with a running dot
+      if (!enlPaired()) {            // 15 Dec: no enlarger paired, nothing to look for: "PAir" blinking, START pairs
+        if (blink) segRender("PAir", seg, 4);
+      } else if (!linkOk) {          // looking for the Shelly: "ShLY" with a running dot
         segRender("ShLY", seg, 4);   // 19 Nov: "ShLY" instead of "Conn" — it is the Shelly it waits for
         seg[(now / 250) % 4] |= 0x80;
       } else {
@@ -2019,7 +2562,11 @@ void render() {
         else {
         if (stripMode) { seg[0] = segGlyph(stripMode); seg[1] = segGlyph('0' + strips) | (cfg.stripSingle ? 0x80 : 0); }   // "M7." = SinG
         else if (inMode(MODE_FSTOP)) renderBaseOffset(seg, blink);   // "-2F4"; on the base just "F4"
-        if (inMode(MODE_SEC)) { seg[2] = segGlyph('S'); seg[3] = segGlyph('c'); }
+        if (inMode(MODE_SEC)) {        // 15 Dec: "SEc 12.5"; with a strip armed only "Sc" fits ("A5Sc 12.5")
+          bool mins = cfg.secT >= MIN_FROM_SEC;   // the same day: the label says what the time is in: "Min  16.40"
+          if (stripMode) segRender(mins ? "Mn" : "Sc", seg + 2, 2);
+          else segRender(mins ? "Min" : "SEc", seg, 3);
+        }
         else if (cfg.fsDen < 10) { seg[2] = segGlyph('F') | 0x80;   // "F.3" (19 Nov): the F/S reads apart from the step count
           seg[3] = segGlyph('0' + cfg.fsDen); }
         else if (stripMode) seg[2] = segGlyph('F') | 0x80;           // 1/12 with a strip armed: M7F.
@@ -2042,10 +2589,13 @@ void render() {
       break;
     }
     case UI_EXPOSING: {
-      long left = expMs - (long)cfg.lagMs - (long)(now - expStart);   // the nominal time (LAG not shown)
+      long left = held ? heldLeftMs : expMs - (long)cfg.lagMs - (long)(now - expStart);   // the nominal time (LAG not shown)
       if (left < 0) left = 0;
       if (stripRun) renderStripBars(seg, true);
-      renderTime(seg, (left + 99) / 100);
+      uint32_t t = (left + 99) / 100, total = (uint32_t)(expMs - (long)cfg.lagMs) / 100;
+      uint32_t from = inMode(MODE_SEC) && total >= MIN_FROM_SEC ? MIN_FROM_DOWN : 0;
+      if (from && t >= from && !stripRun) segRender("Min", seg, 3);
+      if (!held || (now / 400) % 2) renderTime(seg, t, from);   // held: blinks
       break;
     }
     case UI_STRIP_WAIT:              // the next strip's bar blinks (fast while an auto strip counts its pause)
@@ -2053,21 +2603,24 @@ void render() {
       if (stripMode == 'A' || blink) renderTime(seg, stripCum[stripI]);
       break;
     case UI_VIEW:
-      if (viewI == 1) {
+      if (viewI == 5) {               // "EnL    2"
+        segRender("EnL", seg, 3);
+        if (!viewEdit || quiet || blink) seg[7] = segGlyph('1' + (viewEdit ? viewEnl : enl));
+      } else if (viewI == 1) {
         segRender(inMode(MODE_SEC) ? "StEP" : "FStP", seg, 4);
-        if (quiet || blink) {
+        if (!viewEdit || quiet || blink) {
           if (inMode(MODE_SEC)) renderTime(seg, SEC_STEPS[cfg.secStepI]);
           else { snprintf(b, sizeof(b), "1-%u", cfg.fsDen); segRender(b, seg + 8 - strlen(b), strlen(b)); }   // FStP 1-3 / FStP1-12
         }
       } else if (viewI == 3) {
         segRender("bASE", seg, 4);
-        if (quiet || blink) renderTime(seg, cfg.baseT);
+        if (!viewEdit || quiet || blink) renderTime(seg, cfg.baseT);
       } else if (viewI == 4) {        // "Str  InC" / "Str SinG"
         segRender("Str", seg, 3);
-        if (quiet || blink) segRender(cfg.stripSingle ? "SinG" : " InC", seg + 4, 4);
+        if (!viewEdit || quiet || blink) segRender(cfg.stripSingle ? "SinG" : " InC", seg + 4, 4);
       } else {
         segRender("Strp", seg, 4);
-        if (quiet || blink) { snprintf(b, sizeof(b), "%4u", strips); segRender(b, seg + 4, 4); }
+        if (!viewEdit || quiet || blink) { snprintf(b, sizeof(b), "%4u", strips); segRender(b, seg + 4, 4); }
       }
       break;
     case UI_LIST:
@@ -2075,6 +2628,7 @@ void render() {
       if (blink || quiet) { seg[0] = segGlyph('-'); seg[7] = segGlyph('-'); }
       break;
     case UI_SETUP: {
+      if (setupLongName(seg, now)) break;
       segRender(SETUP_NAMES[setupItem], seg, 4);
       switch (setupItem) {
         case SET_BRIGHT:   snprintf(b, sizeof(b), "%4u", cfg.bright); break;
@@ -2088,7 +2642,10 @@ void render() {
         case SET_LAG:      snprintf(b, sizeof(b), "%4u", cfg.lagMs); break;   // ms
         case SET_SAFE_FOC: strcpy(b, cfg.safeFoc ? "  on" : " oFF"); break;
         case SET_SAFE_EXP: strcpy(b, cfg.safeExp ? "  on" : " oFF"); break;
-        case SET_PAIR:     strcpy(b, pairSlot == SLOT_ENL ? " EnL" : pairSlot == SLOT_SAFE ? "SAFE" : "rooM"); break;
+        case SET_PED1:     strcpy(b, PED_NAMES[cfg.ped1 % PED_COUNT]); break;
+        case SET_PED2:     strcpy(b, PED_NAMES[cfg.ped2 % PED_COUNT]); break;
+        case SET_PAIR:     strcpy(b, SLOT_CODES[pairSlot]); break;
+        case SET_FORGET:   if (!setupEdit) strcpy(b, ""); else strcpy(b, forgetSel ? SLOT_CODES[forgetSel - 1] : "  no"); break;
         case SET_BLE:      if (setupEdit) strcpy(b, " CLr"); else snprintf(b, sizeof(b), "%4u", pairCount()); break;   // apps paired / clear?
         case SET_LOG:      strcpy(b, cfg.rollLog ? "  on" : " oFF"); break;
         default:           snprintf(b, sizeof(b), "%4u", FW_VERSION); break;
@@ -2101,6 +2658,18 @@ void render() {
       }
       // paired already? a dot on the last digit
       if (setupItem == SET_PAIR && sh[pairSlot].paired) seg[7] |= 0x80;
+      if (setupItem == SET_NET) {
+        if (!setupEdit) {            // "nEt" + the last 4 characters of the network's name (devlr-timer-A3F2)
+          size_t n = strlen(apSsid);
+          segRender(apSsid + (n > 4 ? n - 4 : 0), seg + 4, 4);
+        } else {                     // the password, 8 at a time, steady (no blinking: it is read and copied)
+          memset(b, 0, sizeof(b));
+          strncpy(b, apPass + min(strlen(apPass), (size_t)netPage * 8), 8);
+          memset(seg, 0, 8);
+          segRender(b, seg, 8);
+          if (netPage + 1 < netPages()) seg[7] |= 0x80;
+        }
+      }
       break;
     }
     case UI_FOCUS: {
@@ -2129,7 +2698,7 @@ void render() {
   }
   // LED 1: enlarger Shelly (film mode: Bluetooth, or step 1 in an 8-step recipe)
   if (ui != UI_FILM) {
-    if (linkOk) { if (linkBeat(now)) leds |= 1 << LED_LINK; }
+    if (linkOk) { if (linkBeat(now, enlPaired() > 1 ? enl + 1 : 1)) leds |= 1 << LED_LINK; }
     else if (shellyPaired && (now / 1000) % 2) leds |= 1 << LED_LINK;
   }
 
@@ -2137,8 +2706,7 @@ void render() {
   if (filmPinText(pinTxt)) {           // Bluetooth pairing: "P 123456" over everything (film mode)
     segRender(pinTxt, seg, 8);
   } else if ((long)(flashUntil - now) > 0) {
-    bool pairing = strcmp(flashTxt, "PAir EnL") == 0 || strcmp(flashTxt, "PAir SAF") == 0;
-    if (!pairing || blink) segRender(flashTxt, seg, 8); else memset(seg, 0, 8);
+    if (!pairBusy || blink) segRender(flashTxt, seg, 8); else memset(seg, 0, 8);
   }
   tmShow(seg, cfg.leds ? leds : 0);   // LEdS oFF: the 8 LEDs stay dark
 }
@@ -2169,6 +2737,7 @@ void setup() {
   unsigned long t0 = millis();
   while (!Serial && millis() - t0 < 1500) delay(10);
 
+  slotsLoad();                       // the paired Shellys, and the enlarger in use: the last one
   settingsLoad();                    // power-on goes straight into the last mode used
   if (!FILM_MODE && cfg.mode == MODE_FILM) cfg.mode = MODE_FSTOP;
   filmLoad();
@@ -2185,16 +2754,19 @@ void setup() {
   attachInterrupt(digitalPinToInterrupt(ENC_A), encISR, CHANGE);
   attachInterrupt(digitalPinToInterrupt(ENC_B), encISR, CHANGE);
   pinMode(PEDAL_PIN, INPUT_PULLUP);
+  pinMode(PEDAL2_PIN, INPUT_PULLUP);
   delay(30);
-  pedalRest = digitalRead(PEDAL_PIN);   // NO or NC pedal: whatever it reads at rest is "released"
+  for (Pedal& p : pedals) p.rest = digitalRead(p.pin);   // NO or NC pedal: whatever it reads at rest is "released"
+                                                         // (pedal 2 with a mono plug: LOW for good = no pedal 2)
 
   networkLoad();
-  safeLoad();
   radioSet(inMode(MODE_FILM));       // one radio per mode
 
   Serial.print("Devlr Timer fw "); Serial.print(FW_VERSION); Serial.print(" hw "); Serial.println(HW_VERSION);
   if (cfg.ra4) soundPlay(SND_RA4_ON);   // RA-4 kept: says so, stays dark
-  else { soundPlay(SND_BOOT); flash(inMode(MODE_FSTOP) ? "dEuLr" : LIST_NAMES[cfg.mode], 900); }
+  else { soundPlay(SND_BOOT); flash(inMode(MODE_FSTOP) ? "dEuLr" : LIST_NAMES[cfg.mode], 900);
+    if (enlPaired() > 1 && !inMode(MODE_FILM)) { enlFlash(); flashUntil += 1000; }   // which one it starts on, long enough to be read
+  }
   Serial.println("Serial: the app's recipe commands (RECIPE_BEGIN ... RECIPE_END, LIST, DEL, LOG), DEMO, STATUS, PLAY:<n>");
 }
 

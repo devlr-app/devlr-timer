@@ -109,7 +109,7 @@ inline long nextBeat(long totalMs, long afterMs, BeatKind* kind) {
 
 // ---- seconds mode (fw 2, film-mode-spec §1.4b): linear time in tenths -------------------------------
 const uint32_t SEC_MIN = 1;           // 0.1 s
-const uint32_t SEC_MAX = 35400;       // 59:00
+const uint32_t SEC_MAX = 59990;       // 99:59 (15 Dec: was 59:00; long UV exposures for alternative processes)
 const uint8_t SEC_STEPS[] = { 10, 20, 30, 50, 100 };   // strip step: 1 · 2 · 3 · 5 · 10 s (tenths)
 const uint8_t SEC_STEP_COUNT = sizeof(SEC_STEPS) / sizeof(SEC_STEPS[0]);
 
@@ -117,6 +117,10 @@ const uint8_t SEC_STEP_COUNT = sizeof(SEC_STEPS) / sizeof(SEC_STEPS[0]);
 // 19 Nov ("acelera muito rápido"): halved, now that every click counts (was 150 / 60 ms with one step per 2 clicks)
 const uint16_t ACC_SLOW_MS = 70, ACC_FAST_MS = 30;
 inline uint32_t secKnobStep(uint32_t tenths, uint32_t dtMs) {
+  if (tenths >= 6000) {                             // from 10 min (15 Dec): 10 s · 30 s · 1 min, so 99 min is reachable
+    if (dtMs > ACC_SLOW_MS) return 100;
+    return dtMs >= ACC_FAST_MS ? 300 : 600;
+  }
   bool high = tenths >= 600;                        // from 60 s the steps are 10× bigger
   if (dtMs > ACC_SLOW_MS) return high ? 10 : 1;     // slow: 0.1 s (1 s above 60 s)
   if (dtMs >= ACC_FAST_MS) return high ? 100 : 10;  // medium: 1 s (10 s)
@@ -150,7 +154,13 @@ inline bool secStripPlan(uint32_t t, uint8_t step, uint8_t n, uint32_t cum[], ui
   return true;
 }
 // Text of a time: "  12.5" up to 999.9 s, then minutes.seconds "16.40" (the dot is the colon)
-inline void timeText(uint32_t tenths, char* out, uint8_t size) {
-  if (tenths < 10000) snprintf(out, size, "%3lu.%lu", (unsigned long)(tenths / 10), (unsigned long)(tenths % 10));
+// 15 Dec ("reading seconds past a certain point is hard for slow humans"): the seconds mode goes to minutes
+// at 2 min; f-stops only when the seconds no longer fit. Counting down, a time that began in minutes stays in
+// minutes down to 1 min, so it reads 2.00, 1.59 ... 1.00, 59.9 and doesn't jump back to 119.9.
+const uint32_t MIN_FROM = 10000;       // tenths: from here on a time reads minutes.seconds
+const uint32_t MIN_FROM_SEC = 1200;    // seconds mode
+const uint32_t MIN_FROM_DOWN = 600;    // seconds mode, counting down from 2 min or more
+inline void timeText(uint32_t tenths, char* out, uint8_t size, uint32_t minFrom = MIN_FROM) {
+  if (tenths < minFrom) snprintf(out, size, "%3lu.%lu", (unsigned long)(tenths / 10), (unsigned long)(tenths % 10));
   else { uint32_t s = (tenths + 5) / 10; snprintf(out, size, "%2lu.%02lu", (unsigned long)(s / 60), (unsigned long)(s % 60)); }
 }

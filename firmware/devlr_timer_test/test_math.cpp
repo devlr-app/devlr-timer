@@ -76,11 +76,14 @@ int main() {
   CHECK(secStripPlan(30, 30, 6, cum, inc) && cum[0] == 30 && cum[5] == 180);
   { bool same = true; for (int i = 0; i < 6; i++) same &= inc[i] == 30; CHECK(same); }
   CHECK(secStripPlan(1, 10, 7, cum, inc) && cum[0] == 1 && cum[6] == 61);
-  CHECK(!secStripPlan(SEC_MAX, 100, 5, cum, inc));                                            // past 59:00
+  CHECK(!secStripPlan(SEC_MAX, 100, 5, cum, inc));                                            // past 99:59
+  CHECK(secTurn(6000, +1, 500) == 6100 && secTurn(6000, +1, 50) == 6300 && secTurn(6000, +1, 20) == 6600);   // from 10 min: 10 s / 30 s / 1 min
+  CHECK(secTurn(59900, +1, 20) == SEC_MAX);
   char b[12];
   timeText(125, b, sizeof(b)); CHECK(strcmp(b, " 12.5") == 0);
   timeText(10000, b, sizeof(b)); CHECK(strcmp(b, "16.40") == 0);
   timeText(35400, b, sizeof(b)); CHECK(strcmp(b, "59.00") == 0);
+  timeText(SEC_MAX, b, sizeof(b)); CHECK(strcmp(b, "99.59") == 0);
   printf(fails ? "%d FAILED\n" : "all ok\n", fails);
   return fails ? 1 : 0;
 }

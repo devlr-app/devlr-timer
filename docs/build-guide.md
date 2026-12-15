@@ -52,7 +52,8 @@ Solder the wires straight to the SuperMini pads. One colour per GPIO makes it ea
 | **GPIO8** | TM1638 CLK | JST: blue | Also the SuperMini's blue LED: remove it (below) |
 | **GPIO9** | TM1638 DIO | JST: black (not GND) | **1 kΩ in series** |
 | **GPIO10** | Buzzer S | white, black stripe | |
-| **GPIO1** | Pedal jack **tip** | blue | Sleeve to GND. Polarity is detected at power-up |
+| **GPIO1** | Pedal jack **tip** (pedal 1) | blue | Sleeve to GND. Polarity is detected at power-up |
+| **GPIO0** | Pedal jack **ring** (pedal 2) | grey | Optional. A mono plug grounds it: then there is simply no pedal 2 |
 | **GPIO3** | Encoder CLK (A) | yellow, black stripe | |
 | **GPIO4** | Encoder DT (B) | white | |
 | **GPIO5** | Encoder SW | white, blue stripe | |
@@ -69,7 +70,7 @@ Solder the wires straight to the SuperMini pads. One colour per GPIO makes it ea
    *To unplug the JST later, pull on the plastic housing, never on the wires.*
 
 4. **Encoder (KY-040):** it must have **right-angle pins** (there are ~1.8 mm between its solder side and the back plate).
-5. **Pedal jack:** mono 6.35 mm, tip + sleeve. If it has a switch contact, leave it unconnected.
+5. **Pedal jack:** stereo 6.35 mm (tip, ring, sleeve), for one or two pedals. A mono jack (tip + sleeve) also works, for one pedal. If it has switch contacts, leave them unconnected.
 6. **Shelly:** not wired. It switches the lamp over the timer's own Wi-Fi network.
 
 <!-- PHOTO-TODO: wiring-done -->
@@ -83,7 +84,7 @@ If the board isn't found: hold the SuperMini's **BOOT** button while plugging it
 
 **From the source (your own changes):** [`firmware/`](../firmware/) builds the timer without film mode in the Arduino IDE; see [`firmware/README.md`](../firmware/README.md).
 
-On first boot the timer makes its own Wi-Fi network (`devlr-timer-XXXX`, random password). To pair the Shelly, choose `PAir` in the settings (`SEtt.`); see the [user manual](manual-en.pdf).
+On first boot the timer makes its own Wi-Fi network (`devlr-timer-XXXX`, random password). With no Shelly paired yet, `PAir` blinks on the display: press START and the timer finds the plug and pairs it as `EnL1`, the enlarger. More plugs (up to three enlargers or UV units, a safelight, a room light) are paired one at a time in the settings (`SEtt.`), under `PAir`; see the [user manual](manual-en.pdf).
 
 The Shelly must be **new or factory-reset**: the timer only finds a Shelly that shows its own `shelly…` Wi-Fi network. A Shelly you have already set up in the Shelly app won't be found. To reset it: unplug it and plug it back in; **within the first minute**, hold its button for **10 s**. It restarts as new and its blue light blinks. Then choose `PAir` again.
 
@@ -134,6 +135,8 @@ From the inside, push the encoder's threaded bushing up through the hole under t
 ### 5. Pedal jack and USB
 
 The jack goes into the round hole in the back wall (11.5 mm, for a jack whose body passes through), next to the USB-C opening. A 9 mm threaded jack with a nut goes in with the printed `timer_jack_adapter` in the same hole.
+
+Two pedals share the stereo jack: a Y cable (1/4" TRS male to two 1/4" TS female; not an "insert" cable, whose ends are both male) or a dual footswitch on one stereo cable (momentary switches). Plug them in before switching the timer on. What each pedal does is set in `PEd1` / `PEd2`.
 
 ![Back of the case: USB-C and jack](../images/build/timer_rear_ports.jpg)
 
@@ -194,7 +197,7 @@ Stick the 4 Ø22 pads inside the printed guide rings at the corners. They cover 
 
 ### 11. First power-up
 
-Plug in the USB-C. The timer beeps and shows `dEuLr` (or the name of the mode it was last in). Turn the knob and press each key: every one should do something (see the [user manual](manual-en.pdf)). Pair the Shelly (`PAir` in `SEtt.`), then calibrate the lamp lag once: [`lamp-calibration.md`](lamp-calibration.md).
+Plug in the USB-C. The timer beeps and shows `dEuLr` (or the name of the mode it was last in). Turn the knob and press each key: every one should do something (see the [user manual](manual-en.pdf)). Pair the Shelly (START while `PAir` blinks), then calibrate the lamp lag once: [`lamp-calibration.md`](lamp-calibration.md).
 
 <!-- PHOTO-TODO: finished -->
 > 📷 *Photo to come: the finished timer, switched on, next to the enlarger.*
