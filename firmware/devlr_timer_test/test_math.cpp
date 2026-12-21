@@ -15,6 +15,13 @@ int main() {
   CHECK(idxToTenths(8) == 126);     // +1/3 stop = 12.6
   CHECK(idxToTenths(16) == 159);    // +2/3 = 15.9
   CHECK(idxToTenths(IDX_MIN) == 10);
+  // 16 Dec: the knob on the base's grid; off it (+1/6 = 4, now F/S 1/3 = 8) the first click snaps
+  CHECK(idxTurn(4, +1, 8, -200, 200) == 8 && idxTurn(4, -1, 8, -200, 200) == 0);
+  CHECK(idxTurn(4, -2, 8, -200, 200) == -8 && idxTurn(-4, +1, 8, -200, 200) == 0);
+  CHECK(idxTurn(0, +3, 8, -200, 200) == 24 && idxTurn(16, -2, 8, -200, 200) == 0);
+  CHECK(idxTurn(16, +5, 8, -200, 30) == 24);          // stops at the last grid point inside the range
+  CHECK(idxTurn(24, +1, 8, -200, 30) == 24);          // nothing further: stays (the caller beeps)
+  CHECK(idxTurn(28, +1, 8, -200, 30) == 28 && idxTurn(28, -1, 8, -200, 30) == 24);
   CHECK(idxToTenths(IDX_HARD_MAX) <= 9999);
   CHECK(knobStep(3, false) == 8 && knobStep(3, true) == 4 && knobStep(4, true) == 3 && knobStep(6, true) == 2);
 
@@ -85,5 +92,10 @@ int main() {
   timeText(35400, b, sizeof(b)); CHECK(strcmp(b, "59.00") == 0);
   timeText(SEC_MAX, b, sizeof(b)); CHECK(strcmp(b, "99.59") == 0);
   printf(fails ? "%d FAILED\n" : "all ok\n", fails);
+  // 18 Dec, split grade: a memory keeps its time when the base moves
+  CHECK(idxNear(200, 100) == 24 && idxNear(100, 200) == -24 && idxNear(126, 100) == 8);
+  CHECK(idxToTenths(idxNear(141, 157), 157) >= 139 && idxToTenths(idxNear(141, 157), 157) <= 143);
+  CHECK(idxNear(5, 100) == idxMin(100) && idxNear(20000, 100) == idxMax(100));   // out of range: the end
+  for (int16_t i = -79; i <= 150; i++) CHECK(idxNear(idxToTenths(i, 100), 100) == i || idxToTenths(idxNear(idxToTenths(i, 100), 100), 100) == idxToTenths(i, 100));
   return fails ? 1 : 0;
 }

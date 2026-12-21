@@ -5,7 +5,7 @@
 Parts list with links: [devlr.app/timer](https://devlr.app/timer). This guide covers printing, wiring, flashing and assembly, for **hardware revision 3** (the current files; see [`hardware-revisions.md`](hardware-revisions.md)).
 
 Besides the modules on that page you need:
-- 1N5819 diode, 2 × 1 kΩ resistor, 5-pin JST SM connector (pair), silicone wire
+- 1N5819 diode, 1 kΩ resistor (optional, for DIO), 5-pin JST SM connector (pair), silicone wire
 - M2 self-tapping screws (TM1638, 4), M2.5 × 6 self-tapping (encoder, 2), M3 × 10 screws (back plate, 4; cheese head DIN 84 fits)
 - 4 self-adhesive anti-slip pads, Ø22 mm (they cover the back-plate screws)
 - Self-adhesive UHMW-PE tape, 0.25 mm (a ring under the knob, so it doesn't rub on the face)
@@ -50,7 +50,7 @@ Solder the wires straight to the SuperMini pads. One colour per GPIO makes it ea
 | GND | GND of everything (TM1638, encoder, buzzer, jack sleeve) | black | |
 | **GPIO7** | TM1638 STB | JST: green | |
 | **GPIO8** | TM1638 CLK | JST: blue | Also the SuperMini's blue LED: remove it (below) |
-| **GPIO9** | TM1638 DIO | JST: black (not GND) | **1 kΩ in series** |
+| **GPIO9** | TM1638 DIO | JST: black (not GND) | 1 kΩ in series: optional, recommended (see below) |
 | **GPIO10** | Buzzer S | white, black stripe | |
 | **GPIO1** | Pedal jack **tip** (pedal 1) | blue | Sleeve to GND. Polarity is detected at power-up |
 | **GPIO0** | Pedal jack **ring** (pedal 2) | grey | Optional. A mono plug grounds it: then there is simply no pedal 2 |
@@ -71,7 +71,8 @@ Solder the wires straight to the SuperMini pads. One colour per GPIO makes it ea
 
 4. **Encoder (KY-040):** it must have **right-angle pins** (there are ~1.8 mm between its solder side and the back plate).
 5. **Pedal jack:** stereo 6.35 mm (tip, ring, sleeve), for one or two pedals. A mono jack (tip + sleeve) also works, for one pedal. If it has switch contacts, leave them unconnected.
-6. **Shelly:** not wired. It switches the lamp over the timer's own Wi-Fi network.
+6. **1 kΩ on DIO (optional, recommended):** some LED&KEY boards have a pull-up from DIO to their 5 V supply, which pushes current into the ESP's 3.3 V pin. The timer works without the resistor, but it is cheap protection. To check your board: power the timer with the DIO wire disconnected from the ESP and measure from the TM1638's DIO to GND. About 5 V means the board has the pull-up: fit the resistor. If you fit it, solder it inline in the DIO wire and cover it and both joints with heat-shrink.
+7. **Shelly:** not wired. It switches the lamp over the timer's own Wi-Fi network.
 
 <!-- PHOTO-TODO: wiring-done -->
 > 📷 *Photo to come: all the modules wired, laid out flat before assembly.*
@@ -136,7 +137,7 @@ From the inside, push the encoder's threaded bushing up through the hole under t
 
 The jack goes into the round hole in the back wall (11.5 mm, for a jack whose body passes through), next to the USB-C opening. A 9 mm threaded jack with a nut goes in with the printed `timer_jack_adapter` in the same hole.
 
-Two pedals share the stereo jack: a Y cable (1/4" TRS male to two 1/4" TS female; not an "insert" cable, whose ends are both male) or a dual footswitch on one stereo cable (momentary switches). Plug them in before switching the timer on. What each pedal does is set in `PEd1` / `PEd2`.
+Two pedals share the stereo jack: a Y cable (1/4" TRS male to two 1/4" TS female; not an "insert" cable, whose ends are both male) or a dual footswitch on one stereo cable (momentary switches), such as the Behringer FS112B, easy to find second-hand. Plug them in before switching the timer on. What each pedal does is set in `PEd1` / `PEd2`; pedal 2 does nothing until it is set.
 
 ![Back of the case: USB-C and jack](../images/build/timer_rear_ports.jpg)
 

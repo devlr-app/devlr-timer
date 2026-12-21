@@ -50,7 +50,7 @@
 #include "secrets.h"          // optional, not in git: a fixed network for development (see secrets.example.h)
 #endif
 
-#define FW_VERSION 3
+#define FW_VERSION 5
 // The hardware revision this build is made for (docs/RELEASE.md, "Hardware revisions"). It counts only changes
 // that matter to the firmware or the user (the key row so far): 1 = CNT / F-S keys, 2 = Rotator keys without
 // FOCUS, 3 = FOCUS on S2. A constant: the firmware can't tell the boxes apart. Sent as "hw" in the status JSON
@@ -162,6 +162,7 @@ const uint8_t BRIGHT_DEFAULT = 0;    // TM1638 0..7; 15 Dec: 0, the dimmest, fro
 
 const bool CLICKS_DEFAULT = true;     // knob clicks; 15 Dec: on from the start (was off)
 
+const uint8_t PED_OFF_V = 5;        // = PED_OFF (the pedal actions are declared further down)
 struct Settings {
   uint8_t mode = MODE_FSTOP; // last mode used: power-on goes straight into it
   // f-stops
@@ -173,6 +174,11 @@ struct Settings {
   uint32_t secT = 100;       // tenths: 10.0 s
   uint8_t secStepI = 1;      // SEC_STEPS index: 2 s
   uint8_t secStrips = 5;
+  // split grade (18 Dec, design.md): two memories exposed in series, 00 then 5. idx / secT above hold the one
+  // on the display (splitG), these the other one. On / off per mode.
+  int16_t idxAlt = 0;
+  uint32_t secTAlt = 100;
+  bool splitF = false, splitS = false;
   bool stripSingle = false;  // 25 Nov (as the Filmomat): false = InC (each strip adds to the last), true = SinG (each strip its whole time)
   // setup
   uint8_t bright = BRIGHT_DEFAULT;   // 0-1 is enough with the safelight
@@ -188,7 +194,8 @@ struct Settings {
   bool safeFoc = true;       // safelight off while focusing
   bool safeExp = false;      // safelight off during every exposure
   uint8_t ped1 = 0;          // 11 Dec: what each pedal does (PedalAct). Pedal 1 = START as before,
-  uint8_t ped2 = 2;          //   pedal 2 = room light
+  uint8_t ped2 = PED_OFF_V;  //   pedal 2: off until it is set (16 Dec: squeezing the case made the ring wire
+                             //   touch and switched the room light — nothing happens by accident without a pedal 2)
   bool ra4 = false;          // RA-4 mode (total darkness) — kept, so it never comes back on lit
   bool mute = false;
 } cfg;
@@ -221,9 +228,12 @@ uint8_t enl = 0;
 uint8_t enlPaired() { uint8_t n = 0; for (uint8_t i = 0; i < ENL_COUNT; i++) n += sh[i].paired; return n; }
 uint8_t enlFirst() { for (uint8_t i = 0; i < ENL_COUNT; i++) if (sh[i].paired) return i; return 0; }
 bool safeOn = false;         // what the safelight was last told
-// 26 Nov: M held 1 s switches the safelight off / on by hand (bulb engraved under M). Not kept: back on
-// at power-up. The automatic rules (SF F, SF E, RA-4, film) still apply on top.
+// 26 Nov: M held 1 s switches the safelight off / on by hand (bulb engraved under M). Not kept, but see safeKnown:
+// a safelight found off at power-up stays off. The automatic rules (SF F, SF E, RA-4, film) still apply on top.
 bool safeHandOff = false;
+// 18 Dec: power-on must not switch the safelight on. Until the timer has read the Shelly once it sends it
+// nothing; then a safelight found off counts as switched off by hand (M held 1 s puts it back on).
+bool safeKnown = false;
 const unsigned long SAFE_HOLD_MS = 1000;
 // 26 Nov ("when I finish a strip I like to switch the light on to look"): FOCUS held 1 s (27 Nov; was A) switches the room light
 // (a third Shelly, .4) on / off. Never in RA-4 (and RA-4 switches it off); while it is on, START / the pedal are
@@ -265,6 +275,10 @@ unsigned long stripEndUntil = 0;
 bool burnOn = false;
 uint32_t burnDone = 0;        // tenths of the base the sheet has had
 uint32_t burnTarget = 0;      // the exposure running brings the sheet to this (0 = a burn, nothing to note)
+// Split grade (18 Dec): splitG = the memory on the display and in cfg.idx / cfg.secT (0 = grade 00, 1 = grade 5).
+// splitPend = this sheet has had its 00 and waits for its 5 (the 5 blinking). Never saved: power-on is on 00.
+uint8_t splitG = 0;
+bool splitPend = false;
 uint32_t stripCum[STRIPS_MAX], stripInc[STRIPS_MAX];
 unsigned long stripWaitStart = 0;
 
@@ -286,8 +300,11 @@ unsigned long focusStart = 0;
 // views, list, setup
 uint8_t viewI = 0;           // 1 = step (F/S or seconds), 2 = number of strips, 3 = base time (f-stops), 4 = strip kind
 // 15 Dec: the MODE view works as setup: the knob moves between its items, a tap / START goes into one (its value
-// blinks), turn, tap / START to keep it; RESET while changing puts it back. MODE (or RESET outside an item) closes.
+// blinks), turn, tap / START to keep it, which closes the view (16 Dec; setup stays open); RESET while changing puts it
+// back. MODE (or RESET outside an item) closes.
 bool viewEdit = false;
+unsigned long viewKeptAt = 0;                 // a value was kept and the view closed: a bounce or double tap must not
+const unsigned long VIEW_KEPT_GUARD_MS = 600;  // go on to expose
 uint8_t listI = 0;
 uint8_t setupItem = 0;
 uint8_t pairSlot = 0;        // setup "PAir": which Shelly (SLOT_...)
@@ -321,11 +338,15 @@ const char* enlNs(uint8_t n) { return n == 0 ? "timer" : n == 1 ? "enl2" : "enl3
 void enlSettingsSave() {
   prefs.begin(enlNs(enl), false);
   if (cfg.mode != MODE_FILM) prefs.putUChar("mode", cfg.mode);
-  prefs.putShort("idx", cfg.idx);
+  prefs.putShort("idx", splitG ? cfg.idxAlt : cfg.idx);      // "idx" / "secT" always the 00 (the plain time)
+  prefs.putShort("idx5", splitG ? cfg.idx : cfg.idxAlt);
+  prefs.putULong("secT5", splitG ? cfg.secT : cfg.secTAlt);
+  prefs.putBool("splF", cfg.splitF);
+  prefs.putBool("splS", cfg.splitS);
   prefs.putULong("base", cfg.baseT);
   prefs.putUChar("fs", cfg.fsDen);
   prefs.putUChar("strips", cfg.strips);
-  prefs.putULong("secT", cfg.secT);
+  prefs.putULong("secT", splitG ? cfg.secTAlt : cfg.secT);
   prefs.putUChar("secSt", cfg.secStepI);
   prefs.putUChar("secN", cfg.secStrips);
   prefs.putBool("strS", cfg.stripSingle);
@@ -345,7 +366,13 @@ void enlSettingsLoad() {
   cfg.secStrips = prefs.getUChar("secN", 5);
   cfg.stripSingle = prefs.getBool("strS", false);
   cfg.lagMs = min<uint16_t>(prefs.getUShort("lag", 0), LAG_MAX_MS);
+  cfg.idxAlt = clampIdx(prefs.getShort("idx5", cfg.idx), cfg.baseT);
+  cfg.secTAlt = constrain(prefs.getULong("secT5", cfg.secT), SEC_MIN, SEC_MAX);
+  cfg.splitF = prefs.getBool("splF", false);
+  cfg.splitS = prefs.getBool("splS", false);
   prefs.end();
+  splitG = 0;
+  splitPend = false;
   bool okDen = false;
   for (uint8_t i = 0; i < FS_COUNT; i++) okDen |= FS_DENS[i] == cfg.fsDen;
   if (!okDen) cfg.fsDen = 3;
@@ -413,7 +440,7 @@ void settingsLoad() {                // after slotsLoad(), which says which enla
   cfg.safeFoc = prefs.getBool("sfoc", true);
   cfg.safeExp = prefs.getBool("sexp", false);
   cfg.ped1 = prefs.getUChar("ped1", 0);
-  cfg.ped2 = prefs.getUChar("ped2", 2);
+  cfg.ped2 = prefs.getUChar("ped2", PED_OFF_V);
   cfg.ra4 = prefs.getBool("ra4", false);
   cfg.mute = prefs.getBool("mute", false);
   prefs.end();
@@ -458,6 +485,7 @@ enum SoundId : uint8_t {
   SND_FILM_DONE,   // film: recipe done (Rotator #6, Devlr bells x3)
   SND_AGIT,        // film: agitation window, repeats while it is open (1047 Hz 100 ms on / 400 off)
   SND_ILFORD,      // film: Ilford wash accepted (Rotator #7)
+  SND_FILTER,      // split grade: 00 done, change to the grade 5 filter (18 Dec)
   SND_COUNT
 };
 
@@ -497,6 +525,8 @@ const Note N_FILM_DONE[] = { BELLS, BELLS, BELLS,
 #undef BELLS
 const Note N_AGIT[]   = { {1047, 100}, {0, 400} };
 const Note N_ILFORD[] = { {2093, 50}, {2637, 50}, {3136, 120} };
+// 18 Dec: the end of the 00 rising twice — not the plain end, the sheet goes on
+const Note N_FILTER[] = { {1047, 90}, {1568, 140}, {0, 120}, {1047, 90}, {1568, 140} };
 
 struct SoundDef { const Note* notes; uint8_t n; };
 #define SND(t) { t, (uint8_t)(sizeof(t) / sizeof(Note)) }
@@ -505,7 +535,7 @@ const SoundDef SOUNDS[SND_COUNT] = {
   SND(N_BOOT), SND(N_START), SND(N_STOP), SND(N_TICK), SND(N_TICK5), SND(N_PIP), SND(N_END), SND(N_CRI),
   SND(N_BELLS), SND(N_CLICK), SND(N_CLICK_STOP), SND(N_EDIT_IN), SND(N_EDIT_OK), SND(N_RA4_ON), SND(N_RA4_OFF),
   SND(N_LINK_ON), SND(N_LINK_OFF), SND(N_ERROR), SND(N_READ), SND(N_UNMUTE), SND(N_RESET_HOLD), SND(N_RESET_DONE),
-  SND(N_POUR), SND(N_REMIND), SND(N_FILM_DONE), SND(N_AGIT), SND(N_ILFORD),
+  SND(N_POUR), SND(N_REMIND), SND(N_FILM_DONE), SND(N_AGIT), SND(N_ILFORD), SND(N_FILTER),
 };
 #undef SND
 
@@ -738,6 +768,7 @@ bool knobUsed = false;              // the press already did something (stop, fo
 // 11 Dec: two pedals (tip and ring of the stereo jack), each does what setup says (PEd1 / PEd2)
 // 12 Dec: HoLd added at the end (the values are stored in NVS, so the old ones keep their numbers)
 enum PedalAct : uint8_t { PED_START, PED_FOCUS, PED_ROOM, PED_SAFE, PED_RESET, PED_OFF, PED_HOLD, PED_COUNT };
+static_assert(PED_OFF == PED_OFF_V, "PED_OFF_V must match PED_OFF");
 const char* const PED_NAMES[PED_COUNT] = { "StAr", " FOC", "rooM", "SAFE", " rSt", " oFF", "HoLd" };
 struct Pedal {
   uint8_t pin;
@@ -1096,7 +1127,20 @@ void linkTask(bool quiet) {
     }
   } else if (quiet && WiFi.softAPgetStationNum() > 0 && now - safeHello >= HELLO_RETRY_MS) {
     safeHello = now;
-    if (slotHello(SLOT_SAFE)) { s.ok = true; safeApply(true); }   // back: set it as it should be
+    if (slotHello(SLOT_SAFE)) {
+      s.ok = true;
+      if (!safeKnown) {                // first contact since power-on: take its state as it is
+        String b;
+        if (!httpGet(s.ip, s.gen == 1 ? "/relay/0" : "/rpc/Switch.GetStatus?id=0", HTTP_TIMEOUT_MS, &b)) { s.ok = false; return; }
+        bool isOn = b.indexOf(s.gen == 1 ? "\"ison\":true" : "\"output\":true") >= 0;
+        safeKnown = true;
+        safeOn = isOn;
+        // found off where the timer would have it on (not RA-4 / film, which want it off anyway): off by hand
+        if (!isOn && !cfg.ra4 && !inMode(MODE_FILM)) safeHandOff = true;
+        Serial.printf("Shelly safelight: found %s\n", isOn ? "on" : "off");
+        safeApply();                   // only changes it if the timer needs it off now (RA-4, film, focus)
+      } else safeApply(true);          // back after a drop: set it as it should be
+    }
   }
 }
 
@@ -1235,7 +1279,7 @@ bool roomSend(bool on) {             // the room light Shelly: on / off (blocks 
 // What the safelight should be now (RA-4 = total darkness; focus / exposure as set in setup)
 bool safeWanted();
 void safeApply(bool force) {
-  if (!sh[SLOT_SAFE].paired) return;
+  if (!sh[SLOT_SAFE].paired || !safeKnown) return;   // not read since power-on: leave it as it is
   bool want = safeWanted();
   if (!force && want == safeOn) return;
   if (safeSend(want) || force) safeOn = want;
@@ -1398,7 +1442,7 @@ bool pairShelly(uint8_t slot) {
     flash("PAir Good", 2500);
     soundPlay(SND_LINK_ON);
     slotPulse(slot);                 // on for a second: this is the one
-    if (slot == SLOT_SAFE) { sh[slot].ok = true; safeApply(true); }
+    if (slot == SLOT_SAFE) { sh[slot].ok = true; safeKnown = true; safeApply(true); }
     else if (slot == SLOT_ROOM) { sh[slot].ok = true; roomSend(false); }   // room light: paired, left off
     else if (slot == enl) { linkOk = true; panelDirty = true; }
     else if (!shellyPaired) enlSelect(slot, true);      // there was none in use
@@ -1422,6 +1466,23 @@ bool inMode(uint8_t m) { return cfg.mode == m; }
 // The time on the display, in tenths, for the current mode
 uint32_t modeTenths() { return inMode(MODE_SEC) ? cfg.secT : idxToTenths(cfg.idx, cfg.baseT); }
 uint8_t modeStrips() { return inMode(MODE_SEC) ? cfg.secStrips : cfg.strips; }
+
+// ---- split grade (18 Dec; design.md) -------------------------------------------------------------------
+bool splitOn() { return inMode(MODE_FSTOP) ? cfg.splitF : inMode(MODE_SEC) ? cfg.splitS : false; }
+void splitSwap() {                   // the other memory onto the display (both modes' pairs move together)
+  int16_t i = cfg.idx; cfg.idx = cfg.idxAlt; cfg.idxAlt = i;
+  uint32_t t = cfg.secT; cfg.secT = cfg.secTAlt; cfg.secTAlt = t;
+  splitG ^= 1;
+  panelDirty = true;
+}
+void splitHome() {                   // back on 00, the sheet given up
+  if (splitG) splitSwap();
+  splitPend = false;
+}
+// f-stops: a new base keeps the time of the memory not on the display (the one on it goes to 0 = the base)
+void splitRebase(uint32_t oldBase, uint32_t newBase) {
+  cfg.idxAlt = idxNear(idxToTenths(cfg.idxAlt, oldBase), newBase);
+}
 
 bool safeWanted() {
   if (safeHandOff) return false;                     // switched off by hand (M held)
@@ -1500,6 +1561,7 @@ void enlSelect(uint8_t n, bool ask) {
   if (n >= ENL_COUNT || n == enl || ui == UI_EXPOSING || ui == UI_STRIP_WAIT || ui == UI_FOCUS) return;
   bool film = cfg.mode == MODE_FILM;
   if (endOffAt) { endOffAt = 0; shellyOff(); }    // the last exposure's safety "off" is for the old one
+  splitHome();
   settingsSave();
   saveAt = 0;
   lampCyclesSave();
@@ -1539,6 +1601,8 @@ void stripEnd(bool completed) {
   stripRun = false;
   ui = UI_IDLE;
   if (completed) {
+    stripMode = 0;                   // 18 Dec: a finished strip disarms, so the knob can go straight to the
+                                     // chosen strip's time; stopped halfway it stays armed (START repeats it)
     soundPlay(SND_BELLS); flash("  donE", 2000);
     stripEndMask = 0;
     for (uint8_t i = 0; i < stripN; i++) stripEndMask |= stripLedBit(i, stripBelowN);
@@ -1575,9 +1639,16 @@ void exposureEnded() {
     ui = UI_STRIP_WAIT;
     stripWaitStart = millis();
   } else {
-    soundNow(SND_END);
     ui = UI_IDLE;
     if (burnTarget) { burnDone = burnTarget; burnTarget = 0; }
+    if (splitOn() && !splitG) {      // 00 done: on to 5, the 5 blinks until START
+      splitSwap();
+      splitPend = true;
+      soundNow(SND_FILTER);
+    } else if (splitOn()) {          // 5 done: the sheet is done, back on 00
+      splitHome();
+      soundNow(SND_END);
+    } else soundNow(SND_END);
     safeApply();
   }
   panelDirty = true;
@@ -1594,6 +1665,7 @@ void stripBegin() {
   if (cfg.stripSingle) for (uint8_t i = 0; i < n; i++) stripInc[i] = stripCum[i];
   stripN = n;
   stripI = 0;
+  splitPend = false;                 // a grade-5 strip on the sheet that had its 00: the strip is that sheet
   stripBelowN = stripBelowNow(n);
   stripRun = true;
   if (!exposureStart(stripInc[0])) stripEnd(false);
@@ -1644,6 +1716,7 @@ void startGo() {
     case UI_FOCUS: focusEnd(); break;
     case UI_VIEW: viewTap(); break;         // 15 Dec: START / pedal in the MODE view = the knob tap, as in setup
     case UI_IDLE:
+      if (viewKeptAt && millis() - viewKeptAt < VIEW_KEPT_GUARD_MS) break;
       if (!enlPaired() && !cfg.ra4) {   // the display says PAir: do it (not in the dark, it can't be seen)
         pairSlot = 0;
         pairShelly(pairSlot);
@@ -1703,7 +1776,10 @@ void timerTask() {
 //  FOCUS (S2)     idle (or a view open): focus on (any key: off) | held 1 s, idle / list: room light on / off
 //                 running, film, menus: refused
 //  MODE (tap)     views: f-stops base -> F/S step -> strips -> back; seconds step -> strips -> back | setup: next item | RA-4: read out
-//  M / A          on release: arm / disarm a manual / auto strip | both together: RA-4 on/off (always)
+//                 (18 Dec) then split on / off, and with it on the memories 00 and 5; opening the views goes back on 00
+//  split grade    START exposes the memory shown (00, then 5 blinking, then back on 00) | RESET on 5: back on 00
+//                 MODE held 1 s: 00 <-> 5 without exposing (burn is off with split)
+//  M / A          on release: arm / disarm a manual / auto strip (a finished strip disarms itself, 18 Dec) | both together: RA-4 on/off (always)
 //                 M held 1 s: safelight off / on by hand
 //  FOCUS + RESET  sound on/off (hold FOCUS, press RESET; 27 Nov, was MODE + RESET: no longer side by side)
 //  knob turn      the time (seconds: faster turn = bigger step) | in a view / the list / setup: the value
@@ -1763,9 +1839,11 @@ void viewClose(bool sound) {
 // seconds without the base
 Settings viewUndo;
 void viewMove(int d) {
-  static const uint8_t F[] = { 5, 3, 1, 2, 4 }, S[] = { 5, 1, 2, 4 };
+  // 18 Dec: then split on / off (6) and, with it on, the two memories (7 = 00, 8 = 5)
+  static const uint8_t F[] = { 5, 3, 1, 2, 4, 6, 7, 8 }, S[] = { 5, 1, 2, 4, 6, 7, 8 };
   const uint8_t* o = inMode(MODE_SEC) ? S : F;
-  uint8_t n = inMode(MODE_SEC) ? 4 : 5, i = 0;
+  uint8_t n = inMode(MODE_SEC) ? 7 : 8, i = 0;
+  if (!splitOn()) n -= 2;
   if (enlPaired() < 2) { o++; n--; }   // one enlarger: nothing to choose
   while (i < n && o[i] != viewI) i++;
   i = (i + n + d) % n;               // wraps, as setup
@@ -1773,12 +1851,7 @@ void viewMove(int d) {
 }
 void viewTap() {                     // knob tap in the view: into the item, or keep its value
   if (!viewEdit) { viewEdit = true; viewUndo = cfg; viewEnl = enl; soundPlay(SND_EDIT_IN); }
-  else {
-    viewEdit = false;
-    settingsSave();
-    if (viewI == 5) viewEnlApply();
-    soundPlay(SND_EDIT_OK);
-  }
+  else { viewClose(true); viewKeptAt = millis(); }   // 16 Dec: keeping a value closes the view: one thing at a time
   panelDirty = true;
 }
 
@@ -1790,10 +1863,36 @@ void viewTurn(int16_t steps) {
     for (int16_t i = 0; i < abs(steps); i++) b = secTurn(b, d, i ? 0 : knobDt);
     b = constrain(b, BASE_MIN, BASE_MAX);
     if (b == cfg.baseT) { soundPlay(SND_ERROR); return; }
+    splitRebase(cfg.baseT, b);
     cfg.baseT = b;
     cfg.idx = 0;                     // the time on the display = the new base
     if (burnOn) burnSet(false, false);
     if (!soundBusy()) soundPlay(b % 10 == 0 ? SND_CLICK_STOP : SND_CLICK);
+    return;
+  }
+  if (viewI == 6) {                  // split on / off: right = on
+    bool& on = inMode(MODE_SEC) ? cfg.splitS : cfg.splitF;
+    if (on == (d > 0)) { soundPlay(SND_ERROR); return; }
+    on = d > 0;
+    if (burnOn) burnSet(false, false);   // no burn with split (v1)
+    if (!soundBusy()) soundPlay(SND_CLICK);
+    return;
+  }
+  if (viewI == 7 || viewI == 8) {    // a memory (the view opens on 00, so 00 = idx / secT, 5 = the Alt)
+    bool changed;
+    if (inMode(MODE_SEC)) {
+      uint32_t& t = viewI == 7 ? cfg.secT : cfg.secTAlt;
+      uint32_t before = t;
+      for (int16_t i = 0; i < abs(steps); i++) t = secTurn(t, d, i ? 0 : knobDt);
+      changed = t != before;
+    } else {
+      int16_t& x = viewI == 7 ? cfg.idx : cfg.idxAlt;
+      int16_t before = x;
+      x = idxTurn(x, steps, knobStep(cfg.fsDen, fine), idxMin(cfg.baseT), idxMax(cfg.baseT));
+      changed = x != before;
+    }
+    if (!changed) soundPlay(SND_ERROR);
+    else if (!soundBusy()) soundPlay(SND_CLICK);
     return;
   }
   if (viewI == 5) {                  // which enlarger: only the paired ones
@@ -1843,6 +1942,7 @@ void modeEnter(uint8_t m) {
     }
     radioSet(toFilm);                // one radio per mode (§7)
   }
+  splitHome();
   cfg.mode = m;
   filmModeOn = m == MODE_FILM;
   viewI = 0;
@@ -1860,16 +1960,16 @@ void modeEnter(uint8_t m) {
 enum SetupItem : uint8_t {
   SET_BRIGHT, SET_LEDS, SET_LIGHT, SET_METRO, SET_CLICKS, SET_PAUSE, SET_PEEK, SET_FOC, SET_LAG, SET_SAFE_FOC, SET_SAFE_EXP,
   SET_PED1, SET_PED2, SET_PAIR, SET_FORGET, SET_NET,
-  SET_BLE, SET_LOG, SET_CYCLES, SET_VERSION, SET_COUNT
+  SET_BLE, SET_LOG, SET_CYCLES, SET_SN, SET_VERSION, SET_COUNT
 };
-const char* const SETUP_NAMES[SET_COUNT] = { "bri", "LEdS", "LiGt", "tic", "CLic", "PAuS", "r4 t", "FOC", "LAG", "SF F", "SF E", "PEd1", "PEd2", "PAir", "CLr", "nEt", "bLE", "LoG", "CYC", "uEr" };
+const char* const SETUP_NAMES[SET_COUNT] = { "bri", "LEdS", "LiGt", "tic", "CLic", "PAuS", "r4 t", "FOC", "LAG", "SF F", "SF E", "PEd1", "PEd2", "PAir", "CLr", "nEt", "bLE", "LoG", "CYC", "Sn", "uEr" };
 // 15 Dec: a tap on an item shows its full name once (scrolling if longer than 8), then its value (blinking,
 // to change it); turning the knob skips the name. Nothing scrolls by itself while moving through the list (first
-// try: after 1 s at rest, dropped). Read-only items (CYC, uEr): a tap only shows the name.
+// try: after 1 s at rest, dropped). Read-only items (CYC, Sn, uEr): a tap only shows the name.
 // Words chosen for 7 segments (no K, M is wide, W shows as UU, X as H).
 const char* const SETUP_LONG[SET_COUNT] = { "briGHtnESS", "LEd bAr", "PAnEL LiGHt", "tiC SoUnd", "CLiC SoUnd",
   "StriP PAUSE", "rA4 - tAP For tiME", "FoCUS tiME", "LAMP LAG", "SAFE oFF For FoCUS", "SAFE oFF dUrinG EHPoSUrE",
-  "PEdAL 1", "PEdAL 2", "PAir A SHELLY", "ForGEt A SHELLY", "tiMEr Wi-Fi", "bLUEtootH APPS", "FiLM LoG", "SHELLY CYCLES", "uErSion" };
+  "PEdAL 1", "PEdAL 2", "PAir A SHELLY", "ForGEt A SHELLY", "tiMEr Wi-Fi", "bLUEtootH APPS", "FiLM LoG", "SHELLY CYCLES", "SEriAL nUMbEr", "uErSion" };
 const unsigned long SETUP_NAME_HOLD_MS = 600, SETUP_NAME_STEP_MS = 200;
 unsigned long setupNameAt = 0;       // when the tap asked for the name (0 = none / skipped)
 // The full name of the current item into seg while it is due (true), else false: the short code and value
@@ -1923,7 +2023,7 @@ void bleDrop();
 // knob tap / START in setup: into the item, or confirm it (PAir: start the search; bLE: forget every app)
 void setupEnter() {
   if (!setupEdit) {
-    if (setupItem == SET_VERSION || setupItem == SET_CYCLES) {   // nothing to change: just its name
+    if (setupItem == SET_VERSION || setupItem == SET_CYCLES || setupItem == SET_SN) {   // nothing to change: just its name
       setupNameAt = millis(); panelDirty = true; return;
     }
     if (setupItem == SET_BLE && pairCount() == 0) { soundPlay(SND_ERROR); return; }             // nothing to clear
@@ -2020,7 +2120,7 @@ void tapMode() {
   if (cfg.ra4) { readOut(inMode(MODE_SEC) ? SEC_STEPS[cfg.secStepI] / 10 : cfg.fsDen); return; }
   switch (ui) {
     case UI_SETUP: soundPlay(SND_ERROR); break;   // 26 Nov: setup is a list (knob + tap), MODE is for the views
-    case UI_IDLE: ui = UI_VIEW; viewEnl = enl; viewI = enlPaired() > 1 ? 5 : inMode(MODE_FSTOP) ? 3 : 1; soundPlay(SND_EDIT_IN); break;   // f-stops: base first (19 Nov)
+    case UI_IDLE: splitHome(); ui = UI_VIEW; viewEnl = enl; viewI = enlPaired() > 1 ? 5 : inMode(MODE_FSTOP) ? 3 : 1; soundPlay(SND_EDIT_IN); break;   // f-stops: base first (19 Nov)
     case UI_VIEW: viewClose(true); break;    // 15 Dec: the knob moves between the items; MODE closes
     default: break;
   }
@@ -2047,6 +2147,7 @@ void resetPress() {
     case UI_IDLE:
       if (burnOn) { burnSet(false, true); cfg.idx = 0; }   // the sheet is done: burn off, back on the base
       else if (stripMode) { stripMode = 0; soundPlay(SND_RESET_DONE); }
+      else if (splitG) { splitHome(); soundPlay(SND_RESET_DONE); }   // split: back on 00
       else if (cfg.ra4) refuse();    // the list can't be read in the dark
       else listOpen();
       break;
@@ -2096,10 +2197,8 @@ void knobTurn(int16_t steps) {
         int16_t before = cfg.idx;
         // whole steps only, stopping at the last one inside the range (19 Nov: clamping to the range's edge left
         // the time off the step grid, and the distance from the base never showed again)
-        int16_t k = knobStep(cfg.fsDen, fine), lo = idxMin(cfg.baseT), hi = idxMax(cfg.baseT);
-        int16_t n = steps;
-        while (n && (cfg.idx + n * k < lo || cfg.idx + n * k > hi)) n += n > 0 ? -1 : 1;
-        cfg.idx += n * k;
+        // 16 Dec: off the grid (a finer F/S before), the first click snaps onto it, so the base comes back (idxTurn)
+        cfg.idx = idxTurn(cfg.idx, steps, knobStep(cfg.fsDen, fine), idxMin(cfg.baseT), idxMax(cfg.baseT));
         changed = cfg.idx != before;
         whole = cfg.idx % IDX_PER_STOP == 0;
       }
@@ -2140,7 +2239,7 @@ void knobTap() {
     case UI_VIEW: viewTap(); break;
     case UI_LIST: startPress(); break;
     case UI_SETUP: setupEnter(); break;
-    case UI_FILM: filmKnobTap(); break;
+    case UI_FILM: if (shortTap) filmKnobTap(); break;   // 21 Dec: = START in film mode (short tap only)
     default: break;
   }
 }
@@ -2177,7 +2276,9 @@ void knobTask() {
     if (burnOn) burnSet(false, false);           // a new base = a new sheet
     if (cfg.idx == 0) soundPlay(SND_EDIT_OK);    // already the base
     else {
-      cfg.baseT = constrain(idxToTenths(cfg.idx, cfg.baseT), BASE_MIN, BASE_MAX);
+      uint32_t nb = constrain(idxToTenths(cfg.idx, cfg.baseT), BASE_MIN, BASE_MAX);
+      splitRebase(cfg.baseT, nb);
+      cfg.baseT = nb;
       cfg.idx = 0;
       settingsSave();
       soundPlay(SND_EDIT_OK);
@@ -2203,6 +2304,7 @@ void roomToggle() {                  // the room light Shelly on / off (FOCUS he
 
 void safeToggle() {                  // the safelight off / on by hand (M held, or a pedal)
   if (!sh[SLOT_SAFE].paired) { refuse(); flash("no SAFE", 1000); return; }
+  safeKnown = true;                  // by hand before it was read: the hand decides from here
   safeHandOff = !safeHandOff;
   safeApply();
   soundPlay(safeHandOff ? SND_LINK_OFF : SND_EDIT_OK);
@@ -2321,7 +2423,12 @@ void keysProcess(uint8_t prev, uint8_t next) {
   // MODE held 1 s alone, idle: burn / dodge on / off (f-stops only)
   if ((next & KEY_MODE) && !modeCombo && !(keysSwallow & KEY_MODE) && ui == UI_IDLE && now - keyDownAt[2] >= BURN_HOLD_MS) {
     keysSwallow |= KEY_MODE;
-    if (inMode(MODE_FSTOP)) { stripMode = 0; burnSet(!burnOn, true); } else refuse();
+    if (splitOn()) {                 // 18 Dec: with split, MODE held 1 s = 00 <-> 5, nothing exposed
+      if (splitG) splitHome(); else splitSwap();
+      splitPend = false;
+      soundPlay(splitG ? SND_EDIT_IN : SND_EDIT_OK);
+    }
+    else if (inMode(MODE_FSTOP)) { stripMode = 0; burnSet(!burnOn, true); } else refuse();
   }
   // MODE: tap on release, unless something else was pressed meanwhile
   if (pressed & KEY_MODE) modeCombo = (next & ~KEY_MODE) != 0;
@@ -2561,8 +2668,14 @@ void render() {
         if (burnOn && inMode(MODE_FSTOP) && !stripMode) renderBurn(seg, blink);   // "b3F.3 10.0" / "d1F.3  7.9"
         else {
         if (stripMode) { seg[0] = segGlyph(stripMode); seg[1] = segGlyph('0' + strips) | (cfg.stripSingle ? 0x80 : 0); }   // "M7." = SinG
-        else if (inMode(MODE_FSTOP)) renderBaseOffset(seg, blink);   // "-2F4"; on the base just "F4"
-        if (inMode(MODE_SEC)) {        // 15 Dec: "SEc 12.5"; with a strip armed only "Sc" fits ("A5Sc 12.5")
+        else if (inMode(MODE_FSTOP) && !splitOn()) renderBaseOffset(seg, blink);   // "-2F4"; on the base just "F4"
+        if (splitOn()) {               // 18 Dec: the grade instead of SEc / F.3
+          // 18 Dec: "SoFt14.1" / "HArd 8.0" — the exposure's role, whatever filters are used (00/5, 0/4, a
+          // colour head); waiting for the hard one after the soft, "HArd" blinks. A strip armed: "M7 S" / "M7 H"
+          if (stripMode) seg[3] = segGlyph(splitG ? 'H' : 'S');
+          else if (!splitG || !splitPend || blink) segRender(splitG ? "HArd" : "SoFt", seg, 4);
+        }
+        else if (inMode(MODE_SEC)) {        // 15 Dec: "SEc 12.5"; with a strip armed only "Sc" fits ("A5Sc 12.5")
           bool mins = cfg.secT >= MIN_FROM_SEC;   // the same day: the label says what the time is in: "Min  16.40"
           if (stripMode) segRender(mins ? "Mn" : "Sc", seg + 2, 2);
           else segRender(mins ? "Min" : "SEc", seg, 3);
@@ -2603,7 +2716,15 @@ void render() {
       if (stripMode == 'A' || blink) renderTime(seg, stripCum[stripI]);
       break;
     case UI_VIEW:
-      if (viewI == 5) {               // "EnL    2"
+      if (viewI == 6) {               // "SPLt  on" / "SPLt oFF"
+        segRender("SPLt", seg, 4);
+        if (!viewEdit || quiet || blink) segRender(splitOn() ? "  on" : " oFF", seg + 4, 4);
+      } else if (viewI == 7 || viewI == 8) {   // "SoFt14.1" / "HArd 8.0"
+        segRender(viewI == 7 ? "SoFt" : "HArd", seg, 4);
+        uint32_t t = inMode(MODE_SEC) ? (viewI == 7 ? cfg.secT : cfg.secTAlt)
+                                      : idxToTenths(viewI == 7 ? cfg.idx : cfg.idxAlt, cfg.baseT);
+        if (!viewEdit || quiet || blink) renderTime(seg, t);
+      } else if (viewI == 5) {               // "EnL    2"
         segRender("EnL", seg, 3);
         if (!viewEdit || quiet || blink) seg[7] = segGlyph('1' + (viewEdit ? viewEnl : enl));
       } else if (viewI == 1) {
@@ -2658,6 +2779,14 @@ void render() {
       }
       // paired already? a dot on the last digit
       if (setupItem == SET_PAIR && sh[pairSlot].paired) seg[7] |= 0x80;
+      if (setupItem == SET_SN) {     // 16 Dec: "Sn 3378b4", the chip's own number (the last 3 bytes of the MAC
+        uint8_t mac[6];              // its network is named after: devlr-timer-78B4 ends the same). Read only, unique.
+        esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
+        snprintf(b, sizeof(b), "%02X%02X%02X", mac[3], mac[4], mac[5]);
+        memset(seg, 0, 8);
+        segRender("Sn", seg, 2);
+        segRender(b, seg + 2, 6);
+      }
       if (setupItem == SET_NET) {
         if (!setupEdit) {            // "nEt" + the last 4 characters of the network's name (devlr-timer-A3F2)
           size_t n = strlen(apSsid);
@@ -2762,7 +2891,8 @@ void setup() {
   networkLoad();
   radioSet(inMode(MODE_FILM));       // one radio per mode
 
-  Serial.print("Devlr Timer fw "); Serial.print(FW_VERSION); Serial.print(" hw "); Serial.println(HW_VERSION);
+  Serial.print("Devlr Timer fw "); Serial.print(FW_VERSION); Serial.print(" hw "); Serial.print(HW_VERSION);
+  { uint8_t m[6]; esp_read_mac(m, ESP_MAC_WIFI_SOFTAP); Serial.printf(" sn %02X%02X%02X\n", m[3], m[4], m[5]); }
   if (cfg.ra4) soundPlay(SND_RA4_ON);   // RA-4 kept: says so, stays dark
   else { soundPlay(SND_BOOT); flash(inMode(MODE_FSTOP) ? "dEuLr" : LIST_NAMES[cfg.mode], 900);
     if (enlPaired() > 1 && !inMode(MODE_FILM)) { enlFlash(); flashUntil += 1000; }   // which one it starts on, long enough to be read

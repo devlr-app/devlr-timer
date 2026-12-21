@@ -40,11 +40,39 @@ inline int16_t idxMax(uint32_t base = BASE_DEFAULT) {
   return i;
 }
 
+// The knob in f-stops: `steps` clicks of k index units, on the grid of the base (multiples of k from it), stopping at
+// the last one inside [lo, hi]. 16 Dec: off the grid (set at 1/6, then F/S 1/3) the first click lands on the
+// next grid point in its direction, so the base can always be reached again (before: +1/6, +1/2... never 0).
+inline int16_t idxTurn(int16_t idx, int16_t steps, int16_t k, int16_t lo, int16_t hi) {
+  if (!steps || k <= 0) return idx;
+  int16_t d = steps > 0 ? 1 : -1, n = steps > 0 ? steps : -steps;
+  int16_t r = ((idx % k) + k) % k, t = idx;
+  if (r) { t = d > 0 ? idx + (k - r) : idx - r; n--; }   // the first click: onto the grid
+  t += d * n * k;
+  while (t > hi) t -= k;                                   // the last grid point inside the range
+  while (t < lo) t += k;
+  if ((d > 0 && t < idx) || (d < 0 && t > idx)) return idx; // nothing further that way
+  return t;
+}
+
 inline int16_t clampIdx(int16_t idx, uint32_t base = BASE_DEFAULT) {
   int16_t lo = idxMin(base), hi = idxMax(base);
   if (idx < lo) return lo;
   if (idx > hi) return hi;
   return idx;
+}
+
+// The index whose time is nearest `tenths` on `base` (18 Dec, split grade: the memory not on the display keeps its
+// time when the base moves; it lands on the nearest 1/24 stop, at most ~1.5% off)
+inline int16_t idxNear(uint32_t tenths, uint32_t base) {
+  int16_t i = (int16_t)floor(IDX_PER_STOP * log2((double)tenths / base) + 0.5), best = i;
+  long bd = -1;
+  for (int16_t k = i - 1; k <= i + 1; k++) {
+    long d = (long)idxToTenths(k, base) - (long)tenths;
+    if (d < 0) d = -d;
+    if (bd < 0 || d < bd) { bd = d; best = k; }
+  }
+  return clampIdx(best, base);
 }
 
 // How many strips go below the time on the display: half of them (centred; n even: one more above), fewer when
